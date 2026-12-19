@@ -186,6 +186,7 @@ sherpa-onnx (pyannote-сегментация + эмбеддинги 3D-Speaker) 
 ```
 transcriber\
 ├── transcribe.bat / gui.bat   запуск (окно или CLI)
+├── setup.bat                  установка зависимостей в .venv (один раз)
 ├── config.json                настройки (создаётся при первом сохранении; не в git)
 ├── app\
 │   ├── transcribe.py          CLI и конвейер обработки (этапы, прогресс)
