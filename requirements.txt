@@ -1,0 +1,13 @@
+# Уже установлено в portable Python 3.12 (.python\). Файл для воспроизводимости.
+faster-whisper==1.2.1
+ctranslate2==4.8.3
+av==13.1.0
+tokenizers==0.23.3
+numpy==2.5.4
+onnxruntime==1.31.0
+sherpa-onnx==2.0.0
+python-docx==1.2.0
+huggingface_hub==2.3.0
+# CUDA 12 runtime для GPU (NVIDIA GTX 1650 / 4 ГБ)
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.27.0.42
