@@ -68,24 +68,24 @@ def apply_styles(root: tk.Misc) -> None:
     style.map("Card.TButton",
               background=[("active", BTN_HOVER), ("disabled", BTN_DISABLED_BG)],
               foreground=[("disabled", BTN_DISABLED_FG)])
-    style.configure("TCheckbutton", background=BG, foreground=TEXT, focuscolor=ACCENT)
+    style.configure("TCheckbutton", background=BG, foreground=TEXT, focuscolor=ACCENT, padding=(0, 1))
     style.configure("Card.TCheckbutton", background=CARD, foreground=TEXT, focuscolor=ACCENT)
     style.configure("Card.TRadiobutton", background=CARD, foreground=TEXT, focuscolor=ACCENT)
     style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=TEXT,
                     bordercolor=BTN_BORDER, lightcolor=CARD, darkcolor=CARD,
                     arrowcolor=MUTED, selectbackground=CARD, selectforeground=TEXT,
-                    padding=4)
+                    padding=2)
     style.map("TCombobox",
               fieldbackground=[("readonly", CARD), ("disabled", "#f0f0f0")],
               foreground=[("disabled", BTN_DISABLED_FG)],
               selectbackground=[("readonly", CARD)], selectforeground=[("readonly", TEXT)],
               background=[("active", CARD)])
     style.configure("TEntry", fieldbackground=CARD, foreground=TEXT, bordercolor=BTN_BORDER,
-                    lightcolor=CARD, darkcolor=CARD, padding=4, insertcolor=TEXT)
+                    lightcolor=CARD, darkcolor=CARD, padding=2, insertcolor=TEXT)
     style.map("TEntry", fieldbackground=[("disabled", "#f0f0f0")])
     style.configure("TSpinbox", fieldbackground=CARD, foreground=TEXT,
                     bordercolor=BTN_BORDER, lightcolor=CARD, darkcolor=CARD,
-                    arrowcolor=MUTED, padding=3)
+                    arrowcolor=MUTED, padding=2)
     style.map("TSpinbox", fieldbackground=[("disabled", "#f0f0f0")])
     style.configure("TNotebook", background=BG, bordercolor=BORDER,
                     lightcolor=BG, darkcolor=BG, tabmargins=(0, 4, 0, 0))

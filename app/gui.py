@@ -17,7 +17,7 @@ from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -124,12 +124,12 @@ class App(tk.Tk):
         screen_h = self.winfo_screenheight()
         # размеры Tk уже в «логических» пикселях — учитывают масштаб Windows (125/150/225 %);
         # окно уменьшено на 20 %, затем ещё на 10 % (1040x880 -> 832x704 -> 749x634)
-        width = min(749, screen_w - 20)
-        height = min(634, screen_h - 40)
+        width = min(880, screen_w - 20)
+        height = min(666, screen_h - 40)
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
-        self.minsize(min(547, width), min(324, height))
+        self.minsize(min(640, width), min(360, height))
         self.cfg = paths.load_config()
         self.files: list[Path] = []
         self._durations: dict[Path, float] = {}
@@ -525,10 +525,10 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------- engine ui
     VARIANT_HINTS = {
-        "v4-rnnt": "русский + английский · самая точная, чуть медленнее",
-        "v4-ctc": "русский + английский · быстрее RNN-T",
-        "v3-rnnt": "только русский · немного точнее v3 CTC",
-        "v3-ctc": "только русский · самый быстрый вариант",
+        "v4-rnnt": "рус + англ · самая точная",
+        "v4-ctc": "рус + англ · быстрее RNN-T",
+        "v3-rnnt": "только рус · точнее v3 CTC",
+        "v3-ctc": "только рус · самый быстрый",
     }
 
     def _sync_engine(self) -> None:
@@ -536,21 +536,16 @@ class App(tk.Tk):
         # цветная плашка в шапке: локально (зелёная) / облако (красная) — видна всегда
         if chosen.startswith("облако"):
             self.mode_badge.configure(text="ОБЛАКО · DeepSeek", foreground="#c62828")
-            self.mode_hint.configure(text="аудио уходит на сервер DeepSeek",
-                                     foreground="#c62828")
         else:
             self.mode_badge.configure(text="локально", foreground="#1b7f3b")
-            self.mode_hint.configure(text="аудио не покидает компьютер", foreground="#666")
         if chosen.startswith("облако"):
             self.model_cb.configure(state="disabled")
             self.giga_cb.configure(state="disabled")
-            self.lang_cb.configure(state="disabled")
-            self.engine_hint.configure(text="DeepSeek API · ключ и URL — в настройках")
+            self.engine_hint.configure(text="DeepSeek API · ключ в настройках")
             self.giga_hint.configure(text="")
             return
         if chosen.startswith(("gigaam", "nemo")):
             self.model_cb.configure(state="disabled")
-            self.lang_cb.configure(state="disabled")
             if chosen.startswith("gigaam"):
                 self.giga_cb.configure(state="readonly")
                 self.engine_hint.configure(text="Сбер · CPU · пунктуация · без GPU")
@@ -562,7 +557,6 @@ class App(tk.Tk):
         else:
             self.model_cb.configure(state="readonly")
             self.giga_cb.configure(state="disabled")
-            self.lang_cb.configure(state="readonly")
             self.engine_hint.configure(
                 text="GPU · любые языки" if self._gpu else "CPU · любые языки · видеокарты NVIDIA нет")
 
@@ -581,35 +575,30 @@ class App(tk.Tk):
             pass
 
         header = ttk.Frame(self)
-        header.pack(fill="x", padx=12, pady=(8, 2))
+        header.pack(fill="x", padx=12, pady=(5, 0))
         header_line1 = ttk.Frame(header)
         header_line1.pack(fill="x")
         ttk.Label(header_line1, text="🎙  Транскрибатор аудио",
-                  font=("Segoe UI", 19, "bold")).pack(side="left")
+                  font=("Segoe UI", 18, "bold")).pack(side="left")
         self.mode_badge = ttk.Label(header_line1, text="локально",
-                                    font=("Segoe UI", 14, "bold"),
+                                    font=("Segoe UI", 13, "bold"),
                                     foreground=ui.LOCAL_COLOR)
         self.mode_badge.pack(side="right")
-        header_line2 = ttk.Frame(header)
-        header_line2.pack(fill="x")
-        ttk.Label(header_line2, text="русский · спикеры", foreground=ui.MUTED).pack(side="left")
-        self.mode_hint = ttk.Label(header_line2, text="аудио не покидает компьютер",
-                                   foreground=ui.MUTED)
-        self.mode_hint.pack(side="left", padx=10)
+        self.mode_hint = None
 
         bottom = ttk.Frame(self)
-        bottom.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
+        bottom.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
         self.bottom = bottom
 
         tabs = ttk.Notebook(self)
-        tabs.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        tabs.pack(fill="both", expand=True, padx=12, pady=(0, 2))
         self.tabs = tabs
 
         # --- вкладка «Файлы»: белая карточка, список со статусами, зона перетаскивания
         files_tab = ttk.Frame(tabs)
         tabs.add(files_tab, text="  Файлы  ")
-        files_card = ui.Card(files_tab)
-        files_card.pack(fill="both", expand=True, padx=2, pady=(10, 6))
+        files_card = ui.Card(files_tab, padding=10)
+        files_card.pack(fill="both", expand=True, padx=2, pady=(6, 4))
         fb = files_card.body
         row = tk.Frame(fb, bg=ui.CARD)
         row.pack(fill="x")
@@ -622,7 +611,7 @@ class App(tk.Tk):
         self.count_label = tk.Label(row, text="ничего не выбрано", bg=ui.CARD, fg=ui.MUTED)
         self.count_label.pack(side="right")
         self.file_rows = ui.FileRows(fb, on_open=self._open_result, on_remove=self._remove_file)
-        self.file_rows.pack(fill="both", expand=True, pady=(10, 8))
+        self.file_rows.pack(fill="both", expand=True, pady=(8, 6))
         self.file_list = self.file_rows      # совместимость с прежним кодом
         self.drop_hint = ui.DropHint(
             fb, "Перетащите файлы или папку сюда — можно прямо на это окно")
@@ -645,6 +634,14 @@ class App(tk.Tk):
 
         def _fit_scroll(_event=None) -> None:
             canvas.configure(scrollregion=canvas.bbox("all"))
+            try:
+                need = inner.winfo_reqheight() > canvas.winfo_height() + 2
+                if need and not vbar.winfo_ismapped():
+                    vbar.grid()
+                elif not need and vbar.winfo_ismapped():
+                    vbar.grid_remove()
+            except Exception:  # noqa: BLE001
+                pass
 
         inner.bind("<Configure>", _fit_scroll)
         canvas.bind("<Configure>", lambda e: (canvas.itemconfigure(window_id, width=e.width),
@@ -659,17 +656,17 @@ class App(tk.Tk):
 
         # --- options
         opts = ttk.Frame(inner)
-        opts.pack(fill="both", expand=True, padx=2, pady=6)
+        opts.pack(fill="both", expand=True, padx=2, pady=2)
 
         def section(title: str) -> None:
-            ttk.Label(opts, text=title, font=("Segoe UI", 11, "bold")).pack(
-                anchor="w", padx=8, pady=(10, 2))
-            tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(0, 6))
+            ttk.Label(opts, text=title, font=("Segoe UI", 10, "bold")).pack(
+                anchor="w", padx=8, pady=(3, 0))
+            tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(1, 2))
 
-        section("Движок и язык")
+        section("Движок и модель")
 
         engine_row = ttk.Frame(opts)
-        engine_row.pack(fill="x", padx=8, pady=(2, 0))
+        engine_row.pack(fill="x", padx=8, pady=(0, 0))
         ttk.Label(engine_row, text="Движок:").pack(side="left")
         all_models = paths.available_gigaam_models()
         gigaam_installed = {v: p for v, p in all_models.items() if v in paths.GIGAAM_ORDER}
@@ -702,7 +699,7 @@ class App(tk.Tk):
 
         # вариант GigaAM (v4 / v3 rnnt / v3 ctc) — активен только для GigaAM
         variant_row = ttk.Frame(opts)
-        variant_row.pack(fill="x", padx=8, pady=(4, 0))
+        variant_row.pack(fill="x", padx=8, pady=(2, 0))
         ttk.Label(variant_row, text="Модель GigaAM:").pack(side="left")
         self._giga_variant_by_label = {
             paths.gigaam_variant_label(v): v for v in paths.GIGAAM_ORDER if v in gigaam_installed
@@ -715,63 +712,43 @@ class App(tk.Tk):
         current_variant = paths.resolve_gigaam_variant(self.cfg.get("gigaam_model"))
         if current_variant:
             self.giga_var.set(paths.gigaam_variant_label(current_variant))
-        self.giga_hint = ttk.Label(variant_row, foreground=ui.MUTED, text="", wraplength=230)
+        self.giga_hint = ttk.Label(variant_row, foreground=ui.MUTED, text="", wraplength=400)
         self.giga_hint.pack(side="left", padx=8)
 
         grid = ttk.Frame(opts)
-        grid.pack(fill="x", padx=8, pady=8)
+        grid.pack(fill="x", padx=8, pady=(2, 2))
         grid.columnconfigure(1, weight=1)
-        grid.columnconfigure(3, weight=1)
 
         models = list(paths.available_whisper_models().keys()) or ["large-v3-turbo"]
         ttk.Label(grid, text="Модель Whisper:").grid(row=0, column=0, sticky="w")
         self.model_var = tk.StringVar(value=self.cfg.get("model", models[0]))
         self.model_cb = ttk.Combobox(grid, textvariable=self.model_var, values=models,
                                      state="readonly", width=24)
-        self.model_cb.grid(row=0, column=1, sticky="w", padx=(4, 16))
+        self.model_cb.grid(row=0, column=1, sticky="w", padx=(4, 0))
+        # язык больше не выбираем: всегда автоопределение (для GigaAM это не важно)
+        self.lang_var = tk.StringVar(value="auto")
 
-        ttk.Label(grid, text="Язык:").grid(row=0, column=2, sticky="w")
-        self.lang_var = tk.StringVar(value=self.cfg.get("language", "ru"))
-        self.lang_cb = ttk.Combobox(grid, textvariable=self.lang_var, values=["ru", "en", "auto"],
-                                    state="readonly", width=8)
-        self.lang_cb.grid(row=0, column=3, sticky="w", padx=4)
-
-        ttk.Label(grid, text="Папка результатов:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(grid, text="Папка результатов:").grid(row=1, column=0, sticky="w", pady=(4, 0))
         self.out_var = tk.StringVar(value=str(paths.resolve_output_dir(self.cfg.get("output_dir"))))
         self.out_entry = ttk.Entry(grid, textvariable=self.out_var)
-        self.out_entry.grid(row=1, column=1, columnspan=2,
-                            sticky="ew", padx=(4, 4), pady=(8, 0))
+        self.out_entry.grid(row=1, column=1, sticky="ew", padx=(4, 4), pady=(4, 0))
         self._attach_entry_menu(self.out_entry)
         self.pick_out_btn = ui.RoundButton(grid, "…", self._pick_out, padx=12, height=30)
-        self.pick_out_btn.grid(row=1, column=3, sticky="w", pady=(8, 0))
+        self.pick_out_btn.grid(row=1, column=2, sticky="w", pady=(4, 0))
 
-        section("Спикеры")
-
-        diar_row = ttk.Frame(opts)
-        diar_row.pack(fill="x", padx=8, pady=(0, 4))
-        self.diar_var = tk.BooleanVar(value=bool(self.cfg.get("diarize", True)))
-        ttk.Checkbutton(diar_row, text="Разделять по спикерам", variable=self.diar_var).pack(side="left")
-        ttk.Label(diar_row, text="  спикеров:").pack(side="left")
-        self.speakers_var = tk.StringVar(value=str(self.cfg.get("speakers", 0)))
-        ttk.Spinbox(diar_row, from_=0, to=20, width=4,
-                    textvariable=self.speakers_var).pack(side="left", padx=2)
-        ttk.Label(diar_row, text="(0 = авто)   макс.:").pack(side="left")
-        self.maxspk_var = tk.StringVar(value=str(self.cfg.get("max_speakers", 12)))
-        ttk.Spinbox(diar_row, from_=2, to=30, width=4,
-                    textvariable=self.maxspk_var).pack(side="left", padx=2)
-
-        names_row = ttk.Frame(opts)
-        names_row.pack(fill="x", padx=8, pady=(0, 6))
-        ttk.Label(names_row, text="Имена спикеров (через запятую):").pack(side="left")
-        self.names_var = tk.StringVar(value=self.cfg.get("speaker_names", ""))
-        self.names_entry = ttk.Entry(names_row, textvariable=self.names_var)
-        self.names_entry.pack(side="left", fill="x", expand=True, padx=6)
-        self._attach_entry_menu(self.names_entry)
+        # модели — в той же секции, что и движок
+        model_row = ttk.Frame(opts)
+        model_row.pack(fill="x", padx=8, pady=(0, 2))
+        self.models_btn = ui.RoundButton(model_row, "Модели…", self._open_models_window)
+        self.models_btn.pack(side="left")
+        self.upd_var = tk.BooleanVar(value=bool(self.cfg.get("check_model_updates", True)))
+        ttk.Checkbutton(model_row, text="проверять обновления моделей при запуске",
+                        variable=self.upd_var).pack(side="left", padx=10)
 
         section("Форматы и таймкоды")
 
         fmt_row = ttk.Frame(opts)
-        fmt_row.pack(fill="x", padx=8, pady=(0, 8))
+        fmt_row.pack(fill="x", padx=8, pady=(0, 2))
         ttk.Label(fmt_row, text="Форматы:").pack(side="left")
         self.fmt_vars: dict[str, tk.BooleanVar] = {}
         for fmt in FORMATS_ALL:
@@ -780,7 +757,7 @@ class App(tk.Tk):
             ttk.Checkbutton(fmt_row, text=fmt.upper(), variable=var).pack(side="left", padx=4)
 
         ts_row = ttk.Frame(opts)
-        ts_row.pack(fill="x", padx=8, pady=(0, 8))
+        ts_row.pack(fill="x", padx=8, pady=(0, 2))
         self.ts_var = tk.BooleanVar(value=bool(self.cfg.get("timestamps", True)))
         ttk.Checkbutton(ts_row, text="Таймкоды в тексте (TXT и DOCX)",
                         variable=self.ts_var).pack(side="left")
@@ -788,14 +765,14 @@ class App(tk.Tk):
         section("Облако (DeepSeek)")
 
         cloud_key_row = ttk.Frame(opts)
-        cloud_key_row.pack(fill="x", padx=8, pady=(0, 4))
-        ttk.Label(cloud_key_row, text="Ключ API DeepSeek:").pack(side="left")
+        cloud_key_row.pack(fill="x", padx=8, pady=(0, 2))
+        ttk.Label(cloud_key_row, text="Ключ DeepSeek:").pack(side="left")
         # ключ хранится зашифрованным (DPAPI); в поле — звёздочки, чтобы было видно,
         # что ключ задан. Сам ключ в config.json не пишется.
         saved_key = secure_key.load()
         self.cloud_key_var = tk.StringVar(value=saved_key)
         self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
-                                         show="•", width=30)
+                                         show="•", width=28)
         self.cloud_key_entry.pack(side="left", padx=6)
         self.paste_key_btn = ui.RoundButton(
             cloud_key_row, "Вставить", lambda: self._paste_entry(self.cloud_key_entry),
@@ -805,34 +782,26 @@ class App(tk.Tk):
             value="ключ сохранён" if saved_key else "ключ не задан")
         ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
                   foreground=ui.MUTED).pack(side="left", padx=6)
-
-        cloud_url_row = ttk.Frame(opts)
-        cloud_url_row.pack(fill="x", padx=8, pady=(0, 8))
-        ttk.Label(cloud_url_row, text="URL API:").pack(side="left")
-        self.cloud_url_var = tk.StringVar(value=self.cfg.get("cloud_base_url", "https://api.deepseek.com"))
-        self.cloud_url_entry = ttk.Entry(cloud_url_row, textvariable=self.cloud_url_var, width=38)
-        self.cloud_url_entry.pack(side="left", padx=6)
-        ttk.Label(cloud_url_row, text="по умолчанию: api.deepseek.com",
-                  foreground=ui.MUTED).pack(side="left", padx=6)
+        # URL API больше не показываем на форме (берётся из config.json)
+        self.cloud_url_var = tk.StringVar(
+            value=self.cfg.get("cloud_base_url", "https://api.deepseek.com"))
         self._attach_entry_menu(self.cloud_key_entry)
-        self._attach_entry_menu(self.cloud_url_entry)
         self.cloud_key_entry.bind("<FocusOut>", lambda _e: self._commit_cloud_key())
         self.cloud_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
 
-        section("Модели")
+        section("Спикеры и резюме")
 
-        model_row = ttk.Frame(opts)
-        model_row.pack(fill="x", padx=8, pady=(0, 8))
-        self.models_btn = ui.RoundButton(model_row, "Модели…", self._open_models_window)
-        self.models_btn.pack(side="left")
-        self.upd_var = tk.BooleanVar(value=bool(self.cfg.get("check_model_updates", True)))
-        ttk.Checkbutton(model_row, text="проверять обновления моделей при запуске",
-                        variable=self.upd_var).pack(side="left", padx=10)
-
-        section("Резюме")
+        diar_row = ttk.Frame(opts)
+        diar_row.pack(fill="x", padx=8, pady=(0, 2))
+        self.diar_var = tk.BooleanVar(value=bool(self.cfg.get("diarize", True)))
+        ttk.Checkbutton(diar_row, text="Разделять по спикерам (число голосов — авто)",
+                        variable=self.diar_var).pack(side="left")
+        self.speakers_var = None
+        self.maxspk_var = None
+        self.names_var = None
 
         summary_row = ttk.Frame(opts)
-        summary_row.pack(fill="x", padx=8, pady=(0, 12))
+        summary_row.pack(fill="x", padx=8, pady=(0, 4))
         self.summary_var = tk.BooleanVar(value=bool(self.cfg.get("summary", False)))
         ttk.Checkbutton(summary_row, text="Сделать резюме встречи (локальная LLM)",
                         variable=self.summary_var).pack(side="left")
@@ -840,41 +809,42 @@ class App(tk.Tk):
                   foreground=ui.MUTED).pack(side="left")
 
         # --- progress / actions: белая карточка внизу
-        bottom_card = ui.Card(bottom)
+        bottom_card = ui.Card(bottom, padding=10)
         bottom_card.pack(fill="x")
         prog = bottom_card.body
         head = tk.Frame(prog, bg=ui.CARD)
         head.pack(fill="x")
         self.phase_var = tk.StringVar(value="Готов к работе")
-        ttk.Label(head, textvariable=self.phase_var, font=("Segoe UI", 12, "bold"),
-                  background=ui.CARD).pack(side="left")
+        self.phase_label = ttk.Label(head, textvariable=self.phase_var,
+                                     font=("Segoe UI", 12, "bold"), background=ui.CARD)
+        self.phase_label.pack(side="left")
         self.elapsed_var = tk.StringVar(value="")
         ttk.Label(head, textvariable=self.elapsed_var, foreground=ui.MUTED,
                   background=ui.CARD).pack(side="right")
 
         # сегменты этапов
         self.stage_frame = tk.Frame(prog, bg=ui.CARD)
-        self.stage_frame.pack(fill="x", pady=(6, 0))
+        self.stage_frame.pack(fill="x", pady=(4, 0))
         self._stage_count = 0
         self._stage_labels: list[tk.Label] = []
 
         self.progress = ttk.Progressbar(prog, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", pady=(6, 0))
+        self.progress.pack(fill="x", pady=(4, 0))
         self.activity = ttk.Progressbar(prog, mode="indeterminate")
         self.status_var = tk.StringVar(value="")
         self.status_label = ttk.Label(prog, textvariable=self.status_var, foreground="#444",
                                       background=ui.CARD, wraplength=700, justify="left")
-        self.status_label.pack(anchor="w", pady=(4, 0))
+        self.status_label.pack(anchor="w", pady=(2, 0))
 
         act = tk.Frame(prog, bg=ui.CARD)
-        act.pack(fill="x", pady=(12, 0))
-        self.start_btn = ui.RoundButton(act, "Начать", self._start, kind="accent", height=38)
+        act.pack(fill="x", pady=(8, 0))
+        self.start_btn = ui.RoundButton(act, "Начать", self._start, kind="accent", height=36)
         self.start_btn.pack(side="left")
-        self.stop_btn = ui.RoundButton(act, "Остановить", self._stop, height=38)
+        self.stop_btn = ui.RoundButton(act, "Остановить", self._stop, height=36)
         self.stop_btn.pack(side="left", padx=8)
         self.stop_btn.set_enabled(False)
         self.open_out_btn = ui.RoundButton(act, "Открыть папку результатов",
-                                           self._open_out, height=38)
+                                           self._open_out, height=36)
         self.open_out_btn.pack(side="right")
 
         # --- вкладка «Журнал»
@@ -883,21 +853,21 @@ class App(tk.Tk):
         log_tab.rowconfigure(1, weight=1)
         log_tab.columnconfigure(0, weight=1)
         log_bar = tk.Frame(log_tab, bg=ui.BG)
-        log_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=(6, 4))
+        log_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=(4, 2))
         self.save_log_btn = ui.RoundButton(log_bar, "Сохранить журнал…", self._save_log)
         self.save_log_btn.pack(side="left")
         self.log = tk.Text(log_tab, height=6, state="disabled", wrap="word",
                            relief="flat", bd=0, bg=ui.CARD, fg=ui.TEXT,
                            padx=10, pady=8, highlightthickness=1,
                            highlightbackground=ui.BORDER, highlightcolor=ui.BORDER)
-        self.log.grid(row=1, column=0, sticky="nsew", padx=(2, 0), pady=(0, 2))
+        self.log.grid(row=1, column=0, sticky="nsew", padx=(2, 0), pady=(0, 0))
         lsb = ttk.Scrollbar(log_tab, orient="vertical", command=self.log.yview)
         lsb.grid(row=1, column=1, sticky="ns", pady=(0, 2))
         self.log.configure(yscrollcommand=lsb.set)
         self.log.tag_configure("error", foreground=ui.DANGER)
         self.log.tag_configure("ok", foreground=ui.LOCAL_COLOR)
         self.log.tag_configure("stage", foreground=ui.ACCENT, font=("Segoe UI", 10, "bold"))
-        self.log.tag_configure("head", font=("Segoe UI", 10, "bold"))
+        self.log.tag_configure("head", foreground=ui.ACCENT, font=("Segoe UI", 10, "bold"))
 
     # -------------------------------------------------------------- helpers
     def _log(self, msg: str) -> None:
@@ -932,6 +902,46 @@ class App(tk.Tk):
             self._log(f"журнал сохранён: {path}")
         except Exception as e:  # noqa: BLE001
             self._log(f"✗ не удалось сохранить журнал: {type(e).__name__}: {e}")
+
+    def _blink_stop(self) -> None:
+        job = getattr(self, "_blink_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:  # noqa: BLE001
+                pass
+        self._blink_job = None
+
+    def _show_done(self, ok: int, failed: int) -> None:
+        """«Готово» крупнее и ярче, мигает пару раз; при ошибках — красным."""
+        color = ui.DANGER if failed else ui.LOCAL_COLOR
+        self.phase_label.configure(font=("Segoe UI", 15, "bold"), foreground=color)
+        self._blink_stop()
+        state = {"n": 0}
+
+        def tick() -> None:
+            state["n"] += 1
+            if state["n"] > 5:
+                self._blink_job = None
+                try:
+                    self.phase_label.configure(foreground=color)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            try:
+                self.phase_label.configure(foreground=ui.CARD if state["n"] % 2 else color)
+            except Exception:  # noqa: BLE001
+                return
+            self._blink_job = self.after(180, tick)
+
+        tick()
+
+    def _stage_all_done(self) -> None:
+        for lbl in getattr(self, "_stage_labels", []):
+            try:
+                lbl.configure(bg="#e6f4ea", fg=ui.LOCAL_COLOR)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _stage_reset(self) -> None:
         for w in self.stage_frame.winfo_children():
@@ -1236,13 +1246,13 @@ class App(tk.Tk):
             "gigaam_model": (self._giga_variant_by_label.get(self.giga_var.get())
                              or paths.default_gigaam_variant() or ""),
             "model": self.model_var.get(),
-            "language": self.lang_var.get(),
+            "language": "auto",
             "formats": [f for f, v in self.fmt_vars.items() if v.get()] or ["txt"],
             "timestamps": bool(self.ts_var.get()),
             "diarize": bool(self.diar_var.get()),
-            "speakers": int(self.speakers_var.get() or 0),
-            "max_speakers": int(self.maxspk_var.get() or 12),
-            "speaker_names": self.names_var.get().strip(),
+            "speakers": 0,
+            "max_speakers": int(self.cfg.get("max_speakers", 12) or 12),
+            "speaker_names": "",
             "output_dir": self.out_var.get(),
             "summary": bool(self.summary_var.get()),
             # ключ хранится зашифрованным отдельно, в config.json его нет
@@ -1288,6 +1298,8 @@ class App(tk.Tk):
         self.progress.configure(value=0)
         self.tabs.select(2)          # показываем журнал, чтобы был виден ход работы
         self.start_time = time.time()
+        self._blink_stop()
+        self.phase_label.configure(font=("Segoe UI", 12, "bold"), foreground=ui.TEXT)
         self.phase_var.set("Подготовка…")
         self.status_var.set("")
         self.elapsed_var.set("0:00")
@@ -1345,7 +1357,11 @@ class App(tk.Tk):
         for i, f in enumerate(files):
             if self.cancel_event.is_set():
                 break
-            q.put(("log", f"\n[{i + 1}/{total}] {f.name}"))
+            dur = self._durations.get(f, 0.0) or 0.0
+            head = f"\n[{i + 1}/{total}] {f.name}"
+            if dur:
+                head += f"  ·  {ui._fmt_duration(dur)}"
+            q.put(("log", head))
             q.put(("file_start", i))
 
             def progress(frac: float, note: str, i=i) -> None:
@@ -1454,6 +1470,8 @@ class App(tk.Tk):
                     status = "done" if result is True else ("cancelled" if result == "cancelled" else "error")
                     self._file_status[self.files[index]] = status
                     self.file_rows.set_status(index, status)
+                    if result is True:
+                        self._stage_all_done()
                 elif kind == "progress":
                     pct, note, idx, total = msg[1:]
                     self.progress.configure(value=pct)
@@ -1469,6 +1487,9 @@ class App(tk.Tk):
                     self.progress.configure(value=100 if failed == 0 and ok else self.progress["value"])
                     self._activity(False)
                     self.phase_var.set(f"Готово: успешно {ok}, ошибок {failed}")
+                    if failed == 0:
+                        self._stage_all_done()
+                    self._show_done(ok, failed)
                     self.status_var.set("")
                     self._log(f"\nИтого: успешно {ok}, ошибок {failed}")
                     self._reset_buttons()
