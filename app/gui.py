@@ -16,7 +16,7 @@ from . import cuda, models, paths, secure_key
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -587,15 +587,17 @@ class App(tk.Tk):
         cloud_key_row = ttk.Frame(opts)
         cloud_key_row.pack(fill="x", padx=8, pady=(0, 4))
         ttk.Label(cloud_key_row, text="Ключ API DeepSeek:").pack(side="left")
-        # сам ключ в поле не показываем: он хранится зашифрованным (DPAPI)
-        self.cloud_key_var = tk.StringVar(value="")
+        # ключ хранится зашифрованным (DPAPI); в поле — звёздочки, чтобы было видно,
+        # что ключ задан. Сам ключ в config.json не пишется.
+        saved_key = secure_key.load()
+        self.cloud_key_var = tk.StringVar(value=saved_key)
         self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
                                          show="•", width=30)
         self.cloud_key_entry.pack(side="left", padx=6)
         ttk.Button(cloud_key_row, text="Вставить", width=9,
                    command=lambda: self._paste_entry(self.cloud_key_entry)).pack(side="left")
         self.cloud_key_state = tk.StringVar(
-            value="ключ сохранён (зашифрован)" if secure_key.has() else "ключ не задан")
+            value="ключ сохранён (зашифрован)" if saved_key else "ключ не задан")
         ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
                   foreground="#666").pack(side="left", padx=6)
 
@@ -787,7 +789,10 @@ class App(tk.Tk):
             return
         try:
             entry.focus_set()
-            if entry.selection_present():
+            if entry is getattr(self, "cloud_key_entry", None):
+                # ключ вставляется целиком, а не дописывается к уже сохранённому
+                entry.delete(0, "end")
+            elif entry.selection_present():
                 entry.delete("sel.first", "sel.last")
             entry.insert("insert", data)
         except Exception:  # noqa: BLE001
@@ -799,15 +804,27 @@ class App(tk.Tk):
             pass
 
     def _commit_cloud_key(self) -> None:
-        """Шифрует введённый ключ и убирает его из поля ввода и config.json."""
+        """Шифрует ключ (DPAPI) и оставляет в поле звёздочки как признак сохранения."""
         key = self.cloud_key_var.get().strip()
         if not key:
+            # поле очистили — если ключ уже сохранён, показываем его снова звёздочками
+            try:
+                saved = secure_key.load()
+            except Exception:  # noqa: BLE001
+                saved = ""
+            if saved:
+                self.cloud_key_var.set(saved)
+            self.cloud_key_state.set("ключ сохранён (зашифрован)" if saved else "ключ не задан")
             return
         try:
-            secure_key.save(key)
-            self.cloud_key_var.set("")
+            previous = secure_key.load()
+        except Exception:  # noqa: BLE001
+            previous = ""
+        try:
+            if key != previous:
+                secure_key.save(key)
+                self._log("ключ API DeepSeek сохранён (зашифрован локально)")
             self.cloud_key_state.set("ключ сохранён (зашифрован)")
-            self._log("ключ API DeepSeek сохранён (зашифрован локально)")
         except Exception as e:  # noqa: BLE001
             self._log(f"✗ не удалось сохранить ключ: {type(e).__name__}: {e}")
 
