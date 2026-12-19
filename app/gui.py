@@ -17,7 +17,7 @@ from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -191,6 +191,7 @@ class App(tk.Tk):
         self._wizard_step.set(1)
         self._wizard_choice.set("gigaam")
         self._wizard_downloading = False
+        self._wizard_target: str | None = None
         self._wizard_body = ttk.Frame(win)
         self._wizard_body.pack(fill="both", expand=True, padx=18, pady=(16, 6))
         foot = tk.Frame(win, bg=ui.BG)
@@ -204,6 +205,8 @@ class App(tk.Tk):
         self._render_wizard()
 
     def _wizard_skip(self) -> None:
+        if getattr(self, "_wizard_downloading", False):
+            self._log("! мастер закрыт — скачивание модели продолжается в фоне")
         self._finish_wizard(skipped=True)
 
     def _wizard_goto(self, step: int) -> None:
@@ -232,6 +235,7 @@ class App(tk.Tk):
             self._finish_wizard()
             return
         self._wizard_downloading = True
+        self._wizard_target = model_id
         self._wizard_next_btn.set_enabled(False)
         self._wizard_progress_var.set("Начинаю скачивание…")
         self._download_models_async([model_id])
@@ -256,6 +260,7 @@ class App(tk.Tk):
             self._wizard.destroy()
         self._wizard = None
         self._wizard_downloading = False
+        self._wizard_target = None
 
     def _render_wizard(self) -> None:
         for w in self._wizard_body.winfo_children():
@@ -579,8 +584,11 @@ class App(tk.Tk):
 
     def _model_hint(self, kind: str, ident: str) -> str:
         if kind == "cloud":
-            return ("DeepSeek — распознавание в облаке: аудио кусками уходит на сервер "
+            text = ("DeepSeek — распознавание в облаке: аудио кусками уходит на сервер "
                     "DeepSeek, нужен интернет и ключ API (поле внизу настроек).")
+            if not self._has_cloud_key():
+                text += " Ключ API пока не задан — без него облако не заработает."
+            return text
         if kind == "gigaam":
             title = self.MODEL_LABELS.get(ident, paths.gigaam_variant_label(ident))
             hint = self.VARIANT_HINTS.get(ident, "")
@@ -596,9 +604,24 @@ class App(tk.Tk):
                      "драйвер NVIDIA и CUDA-библиотеки (requirements-gpu.txt).")
         return f"Whisper {name} — любые языки, локально. {where}"
 
+    def _has_local_models(self) -> bool:
+        try:
+            return bool(paths.available_gigaam_models()) or bool(paths.available_whisper_models())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _has_cloud_key(self) -> bool:
+        try:
+            return secure_key.has() or bool(os.environ.get("DEEPSEEK_API_KEY"))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _sync_model(self) -> None:
         kind, ident = self._selected_model()
-        if kind == "cloud":
+        if not self._has_local_models() and not self._has_cloud_key():
+            self.mode_badge.configure(text="не настроен механизм распознавания",
+                                      foreground="#c62828")
+        elif kind == "cloud":
             self.mode_badge.configure(text="ОБЛАКО · DeepSeek", foreground="#c62828")
         else:
             self.mode_badge.configure(text="локально", foreground="#1b7f3b")
@@ -1191,6 +1214,10 @@ class App(tk.Tk):
             self.cloud_key_state.set("ключ сохранён")
         except Exception as e:  # noqa: BLE001
             self._log(f"✗ не удалось сохранить ключ: {type(e).__name__}: {e}")
+        try:
+            self._sync_model()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _attach_entry_menu(self, entry) -> None:
         """Правая кнопка мыши в поле: Вставить / Копировать / Вырезать / Очистить."""
@@ -1477,6 +1504,17 @@ class App(tk.Tk):
                     self._refresh_model_lists()
                     if getattr(self, "_models_list", None) is not None:
                         self._fill_models_list()
+                    if self._wizard_exists() and getattr(self, "_wizard_downloading", False):
+                        target = getattr(self, "_wizard_target", None)
+                        if target and models.is_installed(target):
+                            self._wizard_downloading = False
+                            try:
+                                self._wizard_progress_var.set(
+                                    "Модель скачана — нажмите «Готово»")
+                                self._wizard_next_btn.set_text("Готово")
+                                self._wizard_next_btn.set_enabled(True)
+                            except Exception:  # noqa: BLE001
+                                pass
                 elif kind == "models_progress":
                     pct, text = msg[1], msg[2]
                     bar = getattr(self, "_models_bar", None)
@@ -1501,9 +1539,10 @@ class App(tk.Tk):
                     if getattr(self, "_wizard_downloading", False) and self._wizard_exists():
                         self._wizard_downloading = False
                         try:
-                            self._wizard_progress_var.set("Готово — нажмите «Готово»")
-                            self._wizard_next.set_text("Готово")
-                            self._wizard_next.set_enabled(True)
+                            self._wizard_progress_var.set(
+                                "Не удалось скачать модель — проверьте интернет и повторите.")
+                            self._wizard_next_btn.set_text("Повторить")
+                            self._wizard_next_btn.set_enabled(True)
                         except Exception:  # noqa: BLE001
                             pass
                 elif kind == "stage":
