@@ -16,7 +16,7 @@ from . import cuda, models, paths
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -181,34 +181,55 @@ class App(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _download_model_async(self, model_id: str) -> None:
+        self._download_models_async([model_id])
+
+    def _download_models_async(self, model_ids: list[str]) -> None:
+        """Скачивает одну или несколько моделей подряд с общим прогрессом."""
         if getattr(self, "_downloading", None):
             messagebox.showinfo(TITLE, "Скачивание модели уже идёт.")
             return
-        self._downloading = model_id
-        label = models.CATALOG[model_id]["label"]
-        self._log(f"Скачиваю модель: {label}…")
-        self.status_var.set(f"Скачивание модели: {label}")
+        model_ids = [m for m in model_ids if not models.is_installed(m)]
+        if not model_ids:
+            messagebox.showinfo(TITLE, "Выбранные модели уже установлены.")
+            return
+        self._downloading = ",".join(model_ids)
+        labels = [models.CATALOG[m]["label"] for m in model_ids]
+        self._log("Скачиваю модели: " + ", ".join(labels))
+        self.status_var.set("Скачивание модели: " + labels[0])
+        total_size = sum(models.CATALOG[m].get("size_mb", 0) for m in model_ids) or 1.0
+        done_mb = {"v": 0.0}
 
         def worker() -> None:
-            state = {"last": -10}
-
-            def on_progress(name: str, done: int, total: int) -> None:
-                if total and total > 0:
-                    pct = int(done * 100 / total)
-                    if pct - state["last"] >= 10 or pct == 100:
-                        state["last"] = pct
-                        self.queue.put(("log", f"   {name}: {pct}%"))
-
             try:
-                models.download(model_id,
-                                on_progress=on_progress,
-                                on_status=lambda m: self.queue.put(("log", "   " + m)))
-                self.queue.put(("log", f"✓ модель установлена: {label}"))
-                self.queue.put(("models_changed", None))
+                for index, mid in enumerate(model_ids, 1):
+                    spec = models.CATALOG[mid]
+                    names = [f[0] for f in spec["files"]]
+                    label = spec["label"]
+
+                    def on_progress(name: str, done: int, total: int,
+                                    mid: str = mid, label: str = label, index: int = index,
+                                    spec: dict = spec, names: list[str] = names) -> None:
+                        k = names.index(name) if name in names else 0
+                        file_frac = (done / total) if total and total > 0 else 0.0
+                        model_frac = (k + min(1.0, file_frac)) / max(1, len(names))
+                        overall = (done_mb["v"] + spec.get("size_mb", 0) * model_frac) / total_size * 100
+                        text = (f"({index}/{len(model_ids)}) {label} — {name}  "
+                                f"{int(model_frac * 100)}%")
+                        self.queue.put(("models_progress", min(100.0, overall), text))
+
+                    models.download(mid,
+                                    on_progress=on_progress,
+                                    on_status=lambda m, mid=mid: self.queue.put(
+                                        ("log", "   " + m)))
+                    done_mb["v"] += spec.get("size_mb", 0)
+                    self.queue.put(("log", f"✓ модель установлена: {label}"))
+                    self.queue.put(("models_changed", None))
             except Exception as e:  # noqa: BLE001
                 self.queue.put(("log", f"✗ ошибка скачивания: {type(e).__name__}: {e}"))
+                self.queue.put(("models_progress", None, f"Ошибка: {e}"))
             finally:
                 self._downloading = None
+                self.queue.put(("models_done", None))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -257,14 +278,20 @@ class App(tk.Tk):
         body.pack(fill="both", expand=True, padx=10, pady=8)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
-        self._models_list = tk.Listbox(body, activestyle="dotbox")
+        self._models_list = tk.Listbox(body, activestyle="dotbox", selectmode="extended")
         self._models_list.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(body, orient="vertical", command=self._models_list.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self._models_list.configure(yscrollcommand=sb.set)
+        prog = ttk.Frame(win)
+        prog.pack(fill="x", padx=10, pady=(0, 4))
+        self._models_progress_var = tk.StringVar(value="Ctrl/Shift — выбрать несколько моделей")
+        ttk.Label(prog, textvariable=self._models_progress_var, foreground="#333").pack(anchor="w")
+        self._models_bar = ttk.Progressbar(prog, mode="determinate", maximum=100)
+        self._models_bar.pack(fill="x", pady=(2, 0))
         foot = ttk.Frame(win)
         foot.pack(fill="x", padx=10, pady=(0, 10))
-        ttk.Button(foot, text="Скачать выбранную", command=self._download_selected).pack(side="left")
+        ttk.Button(foot, text="Скачать выбранные", command=self._download_selected).pack(side="left")
         ttk.Button(foot, text="Проверить обновления", command=self._check_updates_click).pack(side="left", padx=6)
         ttk.Button(foot, text="Закрыть", command=win.destroy).pack(side="right")
         self._fill_models_list()
@@ -287,13 +314,17 @@ class App(tk.Tk):
             return
         sel = lst.curselection()
         if not sel:
-            messagebox.showinfo(TITLE, "Выберите модель в списке.")
+            messagebox.showinfo(TITLE, "Выберите одну или несколько моделей в списке.")
             return
-        mid = self._models_order[sel[0]]
-        if models.is_installed(mid):
-            messagebox.showinfo(TITLE, "Эта модель уже установлена.")
+        chosen = [self._models_order[i] for i in sel]
+        todo = [m for m in chosen if not models.is_installed(m)]
+        already = [models.CATALOG[m]["label"] for m in chosen if models.is_installed(m)]
+        if already:
+            self._log("уже установлены (пропускаю): " + ", ".join(already))
+        if not todo:
+            messagebox.showinfo(TITLE, "Выбранные модели уже установлены.")
             return
-        self._download_model_async(mid)
+        self._download_models_async(todo)
 
     def _check_updates_click(self) -> None:
         self._log("Проверяю обновления моделей…")
@@ -916,6 +947,21 @@ class App(tk.Tk):
                     self._refresh_model_lists()
                     if getattr(self, "_models_list", None) is not None:
                         self._fill_models_list()
+                elif kind == "models_progress":
+                    pct, text = msg[1], msg[2]
+                    bar = getattr(self, "_models_bar", None)
+                    if bar is not None and bar.winfo_exists():
+                        if pct is not None:
+                            bar.configure(value=float(pct))
+                        if text:
+                            self._models_progress_var.set(text)
+                    if text:
+                        self.status_var.set(text)
+                elif kind == "models_done":
+                    bar = getattr(self, "_models_bar", None)
+                    if bar is not None and bar.winfo_exists():
+                        bar.configure(value=100)
+                        self._models_progress_var.set("Готово")
                 elif kind == "stage":
                     number, count, title = msg[1], msg[2], msg[3]
                     self.phase_var.set(f"Этап {number} из {count}: {title}")
