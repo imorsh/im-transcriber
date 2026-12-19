@@ -33,3 +33,7 @@ _backup/
 Stenograf-Portable/
 *.log
 *.tmp
+
+dist/
+_edge_tmp/
+design/

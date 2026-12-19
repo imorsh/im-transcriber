@@ -104,6 +104,7 @@ DEFAULT_CONFIG: dict = {
     "num_threads": 4,
     "summary": False,
     "check_model_updates": True,   # проверять обновления моделей в фоне при запуске
+    "wizard_done": False,          # мастер первого запуска уже показан
     "cloud_api_key": "",           # ключ API DeepSeek для облачного распознавания
     "cloud_base_url": "https://api.deepseek.com",
     "summary_model": "models/llm/qwen2.5-3b-instruct-q4_k_m.gguf",

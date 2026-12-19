@@ -8,15 +8,16 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import cuda, models, paths, secure_key
+from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -131,6 +132,11 @@ class App(tk.Tk):
         self.minsize(min(547, width), min(324, height))
         self.cfg = paths.load_config()
         self.files: list[Path] = []
+        self._durations: dict[Path, float] = {}
+        self._file_status: dict[Path, str] = {}
+        self._wizard: tk.Toplevel | None = None
+        self._wizard_step = tk.IntVar(value=1)
+        self._wizard_choice = tk.StringVar(value="gigaam")
         self.queue: queue.Queue = queue.Queue()
         self.cancel_event = threading.Event()
         self.worker: threading.Thread | None = None
@@ -150,20 +156,184 @@ class App(tk.Tk):
         if self.cfg.get("check_model_updates", True):
             self.after(2500, self._start_update_check)
 
-    # ---------------------------------------------------------------- модели
+    # ---------------------------------------------------------------- мастер
+    def _wizard_exists(self) -> bool:
+        try:
+            return self._wizard is not None and self._wizard.winfo_exists()
+        except Exception:  # noqa: BLE001
+            return False
+
     def _startup_model_check(self) -> None:
-        """При запуске: если ни одной модели распознавания нет — предложить скачать."""
-        installed = [m for m in models.installed_ids()
-                     if models.CATALOG[m]["kind"] == "asr"]
+        """Первый запуск: если моделей распознавания нет — показать мастер настройки."""
+        if self.cfg.get("wizard_done") or self._wizard_exists():
+            return
+        installed = [m for m in models.installed_ids() if models.CATALOG[m]["kind"] == "asr"]
         if installed:
             return
-        rec = "v4-rnnt"
-        label = models.CATALOG[rec]["label"]
-        size = models.CATALOG[rec].get("size_mb", 0)
-        if messagebox.askyesno(TITLE, "Модели распознавания не найдены.\n\n"
-                                      f"Скачать {label} (~{size} МБ)?\n\n"
-                                      "Файлы моделей в комплект не входят и скачиваются один раз."):
-            self._download_model_async(rec)
+        self._open_wizard()
+
+    def _open_wizard(self) -> None:
+        if self._wizard_exists():
+            self._wizard.lift()
+            return
+        win = tk.Toplevel(self)
+        self._wizard = win
+        win.title("Первый запуск")
+        win.geometry("760x470")
+        win.minsize(680, 400)
+        win.transient(self)
+        win.configure(bg=ui.BG)
+        try:
+            win.grab_set()
+        except Exception:  # noqa: BLE001
+            pass
+        win.protocol("WM_DELETE_WINDOW", self._wizard_skip)
+        self._wizard_step.set(1)
+        self._wizard_choice.set("gigaam")
+        self._wizard_downloading = False
+        self._wizard_body = ttk.Frame(win)
+        self._wizard_body.pack(fill="both", expand=True, padx=18, pady=(16, 6))
+        foot = tk.Frame(win, bg=ui.BG)
+        foot.pack(fill="x", padx=18, pady=(0, 14))
+        self._wizard_skip_btn = ui.RoundButton(foot, "Пропустить", self._wizard_skip)
+        self._wizard_skip_btn.pack(side="left")
+        self._wizard_next_btn = ui.RoundButton(foot, "Далее", self._wizard_advance, kind="accent")
+        self._wizard_next_btn.pack(side="right")
+        self._wizard_back_btn = ui.RoundButton(foot, "Назад", lambda: self._wizard_goto(1))
+        self._wizard_back_btn.pack(side="right", padx=8)
+        self._render_wizard()
+
+    def _wizard_skip(self) -> None:
+        self._finish_wizard(skipped=True)
+
+    def _wizard_goto(self, step: int) -> None:
+        if getattr(self, "_wizard_downloading", False):
+            return
+        self._wizard_step.set(step)
+        self._render_wizard()
+
+    def _wizard_advance(self) -> None:
+        if getattr(self, "_wizard_downloading", False):
+            return
+        if self._wizard_step.get() == 1:
+            self._wizard_goto(2)
+            return
+        choice = self._wizard_choice.get()
+        if choice == "cloud":
+            self._commit_cloud_key()
+            if not (secure_key.has() or os.environ.get("DEEPSEEK_API_KEY")):
+                messagebox.showinfo(TITLE, "Вставьте ключ API DeepSeek и нажмите «Готово» ещё раз.",
+                                    parent=self._wizard)
+                return
+            self._finish_wizard()
+            return
+        model_id = "v4-rnnt" if choice == "gigaam" else "whisper-large-v3-turbo"
+        if models.is_installed(model_id):
+            self._finish_wizard()
+            return
+        self._wizard_downloading = True
+        self._wizard_next_btn.set_enabled(False)
+        self._wizard_progress_var.set("Начинаю скачивание…")
+        self._download_models_async([model_id])
+
+    def _finish_wizard(self, *, skipped: bool = False) -> None:
+        choice = self._wizard_choice.get()
+        try:
+            self._refresh_model_lists()
+        except Exception:  # noqa: BLE001
+            pass
+        if not skipped:
+            values = list(self.engine_cb["values"])
+            target = {"gigaam": "gigaam (CPU)",
+                      "cloud": "облако (DeepSeek)",
+                      "whisper": next((v for v in values if v.startswith("whisper")), None)}.get(choice)
+            if target and target in values:
+                self.engine_var.set(target)
+                self._sync_engine()
+        self.cfg["wizard_done"] = True
+        try:
+            self._save_settings(self._collect_cfg())
+        except Exception:  # noqa: BLE001
+            pass
+        if self._wizard_exists():
+            self._wizard.destroy()
+        self._wizard = None
+        self._wizard_downloading = False
+
+    def _render_wizard(self) -> None:
+        for w in self._wizard_body.winfo_children():
+            w.destroy()
+        body = self._wizard_body
+        step = self._wizard_step.get()
+        if step == 1:
+            self._wizard_back_btn.pack_forget()
+            self._wizard_skip_btn.pack(side="left")
+            self._wizard_next_btn.set_text("Далее")
+            self._wizard_next_btn.set_enabled(True)
+            ttk.Label(body, text="Как распознавать аудио?",
+                      font=("Segoe UI", 15, "bold")).pack(anchor="w")
+            ttk.Label(body, foreground=ui.MUTED,
+                      text="Модели в комплект не входят и скачиваются один раз. "
+                           "Выбор потом можно изменить в настройках.").pack(anchor="w", pady=(4, 14))
+            options = [
+                ("gigaam", "GigaAM v4 RNN-T — локально · русский + английский · ~238 МБ",
+                 "Рекомендуется: точная пунктуация, быстро на CPU, аудио не покидает компьютер"),
+                ("whisper", "Whisper large-v3-turbo — локально · любые языки · ~1.6 ГБ",
+                 "Если записи не только на русском; на CPU медленнее, на NVIDIA GPU быстрее"),
+                ("cloud", "DeepSeek — облако · ключ API",
+                 "Аудио кусками уходит на сервер DeepSeek; нужен интернет и ключ API"),
+            ]
+            for value, title, hint in options:
+                box = tk.Frame(body, bg=ui.CARD, highlightbackground=ui.BORDER,
+                               highlightthickness=1)
+                box.pack(fill="x", pady=6)
+                ttk.Radiobutton(box, text=title, value=value, variable=self._wizard_choice,
+                                style="Card.TRadiobutton").pack(anchor="w", padx=10, pady=(8, 0))
+                ttk.Label(box, text=hint, foreground=ui.MUTED,
+                          background=ui.CARD).pack(anchor="w", padx=32, pady=(2, 8))
+            return
+        self._wizard_skip_btn.pack_forget()
+        self._wizard_back_btn.pack(side="right", padx=8)
+        choice = self._wizard_choice.get()
+        if choice == "cloud":
+            self._wizard_next_btn.set_text("Готово")
+            self._wizard_next_btn.set_enabled(True)
+            ttk.Label(body, text="Облачное распознавание DeepSeek",
+                      font=("Segoe UI", 15, "bold")).pack(anchor="w")
+            ttk.Label(body, foreground=ui.MUTED,
+                      text="Ключ API хранится зашифрованным (Windows DPAPI), "
+                           "не попадает в config.json и git.").pack(anchor="w", pady=(4, 12))
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=6)
+            ttk.Label(row, text="Ключ API:").pack(side="left")
+            self._wizard_key_entry = ttk.Entry(row, textvariable=self.cloud_key_var,
+                                               show="•", width=34)
+            self._wizard_key_entry.pack(side="left", padx=6)
+            ui.RoundButton(row, "Вставить",
+                           lambda: self._paste_entry(self._wizard_key_entry),
+                           height=30, padx=12).pack(side="left")
+            self._attach_entry_menu(self._wizard_key_entry)
+            self._wizard_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
+            ttk.Label(body, textvariable=self.cloud_key_state,
+                      foreground=ui.MUTED).pack(anchor="w", pady=(6, 0))
+            return
+        model_id = "v4-rnnt" if choice == "gigaam" else "whisper-large-v3-turbo"
+        spec = models.CATALOG[model_id]
+        self._wizard_next_btn.set_text(
+            "Готово" if models.is_installed(model_id) else "Скачать и продолжить")
+        self._wizard_next_btn.set_enabled(True)
+        ttk.Label(body, text="Модель распознавания",
+                  font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        ttk.Label(body, text=f"{spec['label']}  ·  ~{spec.get('size_mb', 0)} МБ",
+                  font=("Segoe UI", 11)).pack(anchor="w", pady=(8, 2))
+        ttk.Label(body, foreground=ui.MUTED,
+                  text="Скачивается один раз с Hugging Face. Потом интернет не нужен."
+                  ).pack(anchor="w")
+        self._wizard_progress_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=self._wizard_progress_var,
+                  foreground=ui.MUTED).pack(anchor="w", pady=(14, 2))
+        self._wizard_bar = ttk.Progressbar(body, mode="determinate", maximum=100)
+        self._wizard_bar.pack(fill="x", pady=(2, 0))
 
     def _start_update_check(self) -> None:
         """Фоновая проверка обновлений скачанных моделей (не мешает работе)."""
@@ -402,67 +572,68 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------- UI
     def _build(self) -> None:
-        pad = {"padx": 8, "pady": 3}
-        style = ttk.Style(self)
+        ui.apply_styles(self)
+        self.configure(bg=ui.BG)
+        self._small_font = tkfont.nametofont("TkDefaultFont").copy()
         try:
-            style.theme_use("vista")
-        except Exception:
+            self._small_font.configure(size=max(8, int(self._small_font.cget("size")) - 2))
+        except Exception:  # noqa: BLE001
             pass
 
         header = ttk.Frame(self)
-        header.pack(fill="x", **pad)
+        header.pack(fill="x", padx=12, pady=(8, 2))
         header_line1 = ttk.Frame(header)
         header_line1.pack(fill="x")
         ttk.Label(header_line1, text="🎙  Транскрибатор аудио",
                   font=("Segoe UI", 19, "bold")).pack(side="left")
         self.mode_badge = ttk.Label(header_line1, text="локально",
-                                    font=("Segoe UI", 14, "bold"), foreground="#1b7f3b")
+                                    font=("Segoe UI", 14, "bold"),
+                                    foreground=ui.LOCAL_COLOR)
         self.mode_badge.pack(side="right")
         header_line2 = ttk.Frame(header)
         header_line2.pack(fill="x")
-        ttk.Label(header_line2, text="русский · спикеры",
-                  foreground="#666").pack(side="left")
+        ttk.Label(header_line2, text="русский · спикеры", foreground=ui.MUTED).pack(side="left")
         self.mode_hint = ttk.Label(header_line2, text="аудио не покидает компьютер",
-                                   foreground="#666")
+                                   foreground=ui.MUTED)
         self.mode_hint.pack(side="left", padx=10)
 
-        # --- вкладки: при 200–225 % масштаба окно высотой ~400 px, и держать все блоки
-        # одновременно на экране невозможно — каждому даём свою вкладку
         bottom = ttk.Frame(self)
-        bottom.pack(side="bottom", fill="x", padx=8, pady=(0, 6))
+        bottom.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
         self.bottom = bottom
 
         tabs = ttk.Notebook(self)
-        tabs.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        tabs.pack(fill="both", expand=True, padx=12, pady=(0, 6))
         self.tabs = tabs
 
-        # --- вкладка «Файлы»
+        # --- вкладка «Файлы»: белая карточка, список со статусами, зона перетаскивания
         files_tab = ttk.Frame(tabs)
         tabs.add(files_tab, text="  Файлы  ")
-        row = ttk.Frame(files_tab)
-        row.pack(fill="x", padx=6, pady=6)
-        ttk.Button(row, text="Добавить файлы…", command=self._add_files).pack(side="left")
-        ttk.Button(row, text="Добавить папку…", command=self._add_folder).pack(side="left", padx=6)
-        ttk.Button(row, text="Очистить", command=self._clear_files).pack(side="left")
-        self.count_label = ttk.Label(row, text="ничего не выбрано", foreground="#666")
+        files_card = ui.Card(files_tab)
+        files_card.pack(fill="both", expand=True, padx=2, pady=(10, 6))
+        fb = files_card.body
+        row = tk.Frame(fb, bg=ui.CARD)
+        row.pack(fill="x")
+        self.add_files_btn = ui.RoundButton(row, "Добавить файлы…", self._add_files)
+        self.add_files_btn.pack(side="left")
+        self.add_folder_btn = ui.RoundButton(row, "Добавить папку…", self._add_folder)
+        self.add_folder_btn.pack(side="left", padx=8)
+        self.clear_btn = ui.RoundButton(row, "Очистить", self._clear_files)
+        self.clear_btn.pack(side="left")
+        self.count_label = tk.Label(row, text="ничего не выбрано", bg=ui.CARD, fg=ui.MUTED)
         self.count_label.pack(side="right")
-
-        list_row = ttk.Frame(files_tab)
-        list_row.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        list_row.rowconfigure(0, weight=1)
-        list_row.columnconfigure(0, weight=1)
-        self.file_list = tk.Listbox(list_row, activestyle="none")
-        self.file_list.grid(row=0, column=0, sticky="nsew")
-        sb = ttk.Scrollbar(list_row, orient="vertical", command=self.file_list.yview)
-        sb.grid(row=0, column=1, sticky="ns")
-        self.file_list.configure(yscrollcommand=sb.set)
+        self.file_rows = ui.FileRows(fb, on_open=self._open_result, on_remove=self._remove_file)
+        self.file_rows.pack(fill="both", expand=True, pady=(10, 8))
+        self.file_list = self.file_rows      # совместимость с прежним кодом
+        self.drop_hint = ui.DropHint(
+            fb, "Перетащите файлы или папку сюда — можно прямо на это окно")
+        self.drop_hint.pack(fill="x")
 
         # --- вкладка «Настройки» (внутри своя прокрутка)
         cfg_tab = ttk.Frame(tabs)
         tabs.add(cfg_tab, text="  Настройки  ")
         cfg_tab.rowconfigure(0, weight=1)
         cfg_tab.columnconfigure(0, weight=1)
-        canvas = tk.Canvas(cfg_tab, highlightthickness=0, borderwidth=0)
+        canvas = tk.Canvas(cfg_tab, highlightthickness=0, borderwidth=0, bg=ui.BG)
         vbar = ttk.Scrollbar(cfg_tab, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=vbar.set)
         canvas.grid(row=0, column=0, sticky="nsew")
@@ -488,10 +659,17 @@ class App(tk.Tk):
 
         # --- options
         opts = ttk.Frame(inner)
-        opts.pack(fill="both", expand=True, padx=2, pady=4)
+        opts.pack(fill="both", expand=True, padx=2, pady=6)
+
+        def section(title: str) -> None:
+            ttk.Label(opts, text=title, font=("Segoe UI", 11, "bold")).pack(
+                anchor="w", padx=8, pady=(10, 2))
+            tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(0, 6))
+
+        section("Движок и язык")
 
         engine_row = ttk.Frame(opts)
-        engine_row.pack(fill="x", padx=8, pady=(8, 0))
+        engine_row.pack(fill="x", padx=8, pady=(2, 0))
         ttk.Label(engine_row, text="Движок:").pack(side="left")
         all_models = paths.available_gigaam_models()
         gigaam_installed = {v: p for v, p in all_models.items() if v in paths.GIGAAM_ORDER}
@@ -519,7 +697,7 @@ class App(tk.Tk):
                                       state="readonly", width=16)
         self.engine_cb.pack(side="left", padx=4)
         self.engine_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_engine())
-        self.engine_hint = ttk.Label(engine_row, text="", foreground="#666")
+        self.engine_hint = ttk.Label(engine_row, text="", foreground=ui.MUTED)
         self.engine_hint.pack(side="left", padx=8)
 
         # вариант GigaAM (v4 / v3 rnnt / v3 ctc) — активен только для GigaAM
@@ -537,7 +715,7 @@ class App(tk.Tk):
         current_variant = paths.resolve_gigaam_variant(self.cfg.get("gigaam_model"))
         if current_variant:
             self.giga_var.set(paths.gigaam_variant_label(current_variant))
-        self.giga_hint = ttk.Label(variant_row, foreground="#666", text="")
+        self.giga_hint = ttk.Label(variant_row, foreground=ui.MUTED, text="", wraplength=230)
         self.giga_hint.pack(side="left", padx=8)
 
         grid = ttk.Frame(opts)
@@ -564,8 +742,10 @@ class App(tk.Tk):
         self.out_entry.grid(row=1, column=1, columnspan=2,
                             sticky="ew", padx=(4, 4), pady=(8, 0))
         self._attach_entry_menu(self.out_entry)
-        ttk.Button(grid, text="…", width=3, command=self._pick_out).grid(row=1, column=3,
-                                                                        sticky="w", pady=(8, 0))
+        self.pick_out_btn = ui.RoundButton(grid, "…", self._pick_out, padx=12, height=30)
+        self.pick_out_btn.grid(row=1, column=3, sticky="w", pady=(8, 0))
+
+        section("Спикеры")
 
         diar_row = ttk.Frame(opts)
         diar_row.pack(fill="x", padx=8, pady=(0, 4))
@@ -588,6 +768,8 @@ class App(tk.Tk):
         self.names_entry.pack(side="left", fill="x", expand=True, padx=6)
         self._attach_entry_menu(self.names_entry)
 
+        section("Форматы и таймкоды")
+
         fmt_row = ttk.Frame(opts)
         fmt_row.pack(fill="x", padx=8, pady=(0, 8))
         ttk.Label(fmt_row, text="Форматы:").pack(side="left")
@@ -603,6 +785,8 @@ class App(tk.Tk):
         ttk.Checkbutton(ts_row, text="Таймкоды в тексте (TXT и DOCX)",
                         variable=self.ts_var).pack(side="left")
 
+        section("Облако (DeepSeek)")
+
         cloud_key_row = ttk.Frame(opts)
         cloud_key_row.pack(fill="x", padx=8, pady=(0, 4))
         ttk.Label(cloud_key_row, text="Ключ API DeepSeek:").pack(side="left")
@@ -613,12 +797,14 @@ class App(tk.Tk):
         self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
                                          show="•", width=30)
         self.cloud_key_entry.pack(side="left", padx=6)
-        ttk.Button(cloud_key_row, text="Вставить", width=9,
-                   command=lambda: self._paste_entry(self.cloud_key_entry)).pack(side="left")
+        self.paste_key_btn = ui.RoundButton(
+            cloud_key_row, "Вставить", lambda: self._paste_entry(self.cloud_key_entry),
+            height=30, padx=12)
+        self.paste_key_btn.pack(side="left")
         self.cloud_key_state = tk.StringVar(
-            value="ключ сохранён (зашифрован)" if saved_key else "ключ не задан")
+            value="ключ сохранён" if saved_key else "ключ не задан")
         ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
-                  foreground="#666").pack(side="left", padx=6)
+                  foreground=ui.MUTED).pack(side="left", padx=6)
 
         cloud_url_row = ttk.Frame(opts)
         cloud_url_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -627,77 +813,212 @@ class App(tk.Tk):
         self.cloud_url_entry = ttk.Entry(cloud_url_row, textvariable=self.cloud_url_var, width=38)
         self.cloud_url_entry.pack(side="left", padx=6)
         ttk.Label(cloud_url_row, text="по умолчанию: api.deepseek.com",
-                  foreground="#666").pack(side="left", padx=6)
+                  foreground=ui.MUTED).pack(side="left", padx=6)
         self._attach_entry_menu(self.cloud_key_entry)
         self._attach_entry_menu(self.cloud_url_entry)
         self.cloud_key_entry.bind("<FocusOut>", lambda _e: self._commit_cloud_key())
         self.cloud_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
 
+        section("Модели")
+
         model_row = ttk.Frame(opts)
         model_row.pack(fill="x", padx=8, pady=(0, 8))
-        ttk.Button(model_row, text="Модели…", command=self._open_models_window).pack(side="left")
+        self.models_btn = ui.RoundButton(model_row, "Модели…", self._open_models_window)
+        self.models_btn.pack(side="left")
         self.upd_var = tk.BooleanVar(value=bool(self.cfg.get("check_model_updates", True)))
         ttk.Checkbutton(model_row, text="проверять обновления моделей при запуске",
                         variable=self.upd_var).pack(side="left", padx=10)
 
+        section("Резюме")
+
         summary_row = ttk.Frame(opts)
-        summary_row.pack(fill="x", padx=8, pady=(0, 8))
+        summary_row.pack(fill="x", padx=8, pady=(0, 12))
         self.summary_var = tk.BooleanVar(value=bool(self.cfg.get("summary", False)))
         ttk.Checkbutton(summary_row, text="Сделать резюме встречи (локальная LLM)",
                         variable=self.summary_var).pack(side="left")
         ttk.Label(summary_row, text="  локально; несколько минут для длинной встречи",
-                  foreground="#666").pack(side="left")
+                  foreground=ui.MUTED).pack(side="left")
 
-        # --- progress / actions (нижний блок всегда на экране)
-        act = ttk.Frame(bottom)
-        act.pack(fill="x", pady=(2, 2))
-        self.start_btn = ttk.Button(act, text="▶  Начать", command=self._start)
-        self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(act, text="■  Остановить", command=self._stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=6)
-        ttk.Button(act, text="Открыть папку результатов",
-                   command=self._open_out).pack(side="right")
-
-        prog = ttk.Frame(bottom)
-        prog.pack(fill="x", pady=(0, 2))
-        head = ttk.Frame(prog)
+        # --- progress / actions: белая карточка внизу
+        bottom_card = ui.Card(bottom)
+        bottom_card.pack(fill="x")
+        prog = bottom_card.body
+        head = tk.Frame(prog, bg=ui.CARD)
         head.pack(fill="x")
         self.phase_var = tk.StringVar(value="Готов к работе")
-        ttk.Label(head, textvariable=self.phase_var, font=("Segoe UI", 13, "bold")).pack(side="left")
+        ttk.Label(head, textvariable=self.phase_var, font=("Segoe UI", 12, "bold"),
+                  background=ui.CARD).pack(side="left")
         self.elapsed_var = tk.StringVar(value="")
-        ttk.Label(head, textvariable=self.elapsed_var, foreground="#666").pack(side="right")
+        ttk.Label(head, textvariable=self.elapsed_var, foreground=ui.MUTED,
+                  background=ui.CARD).pack(side="right")
+
+        # сегменты этапов
+        self.stage_frame = tk.Frame(prog, bg=ui.CARD)
+        self.stage_frame.pack(fill="x", pady=(6, 0))
+        self._stage_count = 0
+        self._stage_labels: list[tk.Label] = []
+
         self.progress = ttk.Progressbar(prog, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", pady=(2, 0))
+        self.progress.pack(fill="x", pady=(6, 0))
         self.activity = ttk.Progressbar(prog, mode="indeterminate")
         self.status_var = tk.StringVar(value="")
         self.status_label = ttk.Label(prog, textvariable=self.status_var, foreground="#444",
-                                      wraplength=760, justify="left")
-        self.status_label.pack(anchor="w", pady=2)
+                                      background=ui.CARD, wraplength=700, justify="left")
+        self.status_label.pack(anchor="w", pady=(4, 0))
+
+        act = tk.Frame(prog, bg=ui.CARD)
+        act.pack(fill="x", pady=(12, 0))
+        self.start_btn = ui.RoundButton(act, "Начать", self._start, kind="accent", height=38)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ui.RoundButton(act, "Остановить", self._stop, height=38)
+        self.stop_btn.pack(side="left", padx=8)
+        self.stop_btn.set_enabled(False)
+        self.open_out_btn = ui.RoundButton(act, "Открыть папку результатов",
+                                           self._open_out, height=38)
+        self.open_out_btn.pack(side="right")
 
         # --- вкладка «Журнал»
         log_tab = ttk.Frame(tabs)
         tabs.add(log_tab, text="  Журнал  ")
-        log_tab.rowconfigure(0, weight=1)
+        log_tab.rowconfigure(1, weight=1)
         log_tab.columnconfigure(0, weight=1)
-        self.log = tk.Text(log_tab, height=6, state="disabled", wrap="word")
-        self.log.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        log_bar = tk.Frame(log_tab, bg=ui.BG)
+        log_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=(6, 4))
+        self.save_log_btn = ui.RoundButton(log_bar, "Сохранить журнал…", self._save_log)
+        self.save_log_btn.pack(side="left")
+        self.log = tk.Text(log_tab, height=6, state="disabled", wrap="word",
+                           relief="flat", bd=0, bg=ui.CARD, fg=ui.TEXT,
+                           padx=10, pady=8, highlightthickness=1,
+                           highlightbackground=ui.BORDER, highlightcolor=ui.BORDER)
+        self.log.grid(row=1, column=0, sticky="nsew", padx=(2, 0), pady=(0, 2))
         lsb = ttk.Scrollbar(log_tab, orient="vertical", command=self.log.yview)
-        lsb.grid(row=0, column=1, sticky="ns", pady=6, padx=(0, 6))
+        lsb.grid(row=1, column=1, sticky="ns", pady=(0, 2))
         self.log.configure(yscrollcommand=lsb.set)
+        self.log.tag_configure("error", foreground=ui.DANGER)
+        self.log.tag_configure("ok", foreground=ui.LOCAL_COLOR)
+        self.log.tag_configure("stage", foreground=ui.ACCENT, font=("Segoe UI", 10, "bold"))
+        self.log.tag_configure("head", font=("Segoe UI", 10, "bold"))
 
     # -------------------------------------------------------------- helpers
     def _log(self, msg: str) -> None:
+        text = str(msg)
+        stripped = text.strip()
+        tag: tuple[str, ...] = ()
+        if stripped.startswith(("✗", "!")):
+            tag = ("error",)
+        elif stripped.startswith("✓"):
+            tag = ("ok",)
+        elif stripped.startswith("▶"):
+            tag = ("stage",)
+        elif stripped.startswith("Итого") or (stripped.startswith("[") and "/" in stripped[:8]):
+            tag = ("head",)
         self.log.configure(state="normal")
-        self.log.insert("end", msg + "\n")
+        self.log.insert("end", text + "\n", tag)
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def _save_log(self) -> None:
+        try:
+            content = self.log.get("1.0", "end").rstrip() + "\n"
+        except Exception:  # noqa: BLE001
+            content = ""
+        path = filedialog.asksaveasfilename(title="Сохранить журнал", defaultextension=".txt",
+                                            initialfile="transcriber-log.txt",
+                                            filetypes=[("Текст", "*.txt"), ("Все файлы", "*.*")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(content, encoding="utf-8")
+            self._log(f"журнал сохранён: {path}")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"✗ не удалось сохранить журнал: {type(e).__name__}: {e}")
+
+    def _stage_reset(self) -> None:
+        for w in self.stage_frame.winfo_children():
+            w.destroy()
+        self._stage_count = 0
+        self._stage_labels = []
+
+    def _stage_update(self, number: int, count: int, title: str) -> None:
+        """Сегменты этапов: пройденные — зелёные, текущий — синий, будущие — серые."""
+        if count != self._stage_count:
+            self._stage_reset()
+            self._stage_count = count
+            for i in range(1, count + 1):
+                lbl = tk.Label(self.stage_frame, text=str(i), bg="#f0f0f0", fg=ui.MUTED,
+                               font=self._small_font, padx=8, pady=2)
+                lbl.pack(side="left", padx=(0, 6))
+                self._stage_labels.append(lbl)
+        for i, lbl in enumerate(self._stage_labels, 1):
+            if i < number:
+                bg, fg = "#e6f4ea", ui.LOCAL_COLOR
+            elif i == number:
+                bg, fg = ui.ACCENT, "#ffffff"
+            else:
+                bg, fg = "#f0f0f0", ui.MUTED
+            lbl.configure(bg=bg, fg=fg)
+        if 1 <= number <= len(self._stage_labels):
+            self._stage_labels[number - 1].configure(text=f"{number}. {title}")
+
+    def _media_duration(self, p: Path) -> float:
+        if p in self._durations:
+            return self._durations[p]
+        duration = 0.0
+        try:
+            if p.suffix.lower() == ".wav":
+                import wave
+                with wave.open(str(p)) as w:
+                    duration = w.getnframes() / max(1, w.getframerate())
+            else:
+                import av
+                with av.open(str(p)) as container:
+                    if container.duration:
+                        duration = container.duration / 1_000_000
+        except Exception:  # noqa: BLE001
+            duration = 0.0
+        self._durations[p] = duration
+        return duration
+
     def _refresh_files(self) -> None:
-        self.file_list.delete(0, "end")
+        if not hasattr(self, "file_rows"):
+            return
+        items = []
         for f in self.files:
-            self.file_list.insert("end", str(f))
+            status = self._file_status.get(f, "queued")
+            items.append((f, self._media_duration(f), status))
+        self.file_rows.set_files(items)
         self.count_label.configure(
             text=f"выбрано: {len(self.files)}" if self.files else "ничего не выбрано")
+
+    def _remove_file(self, index: int) -> None:
+        if not (0 <= index < len(self.files)):
+            return
+        if self.worker and self.worker.is_alive():
+            self._log("! идёт обработка — список пока менять нельзя")
+            return
+        removed = self.files.pop(index)
+        self._file_status.pop(removed, None)
+        self._refresh_files()
+
+    def _open_result(self, index: int) -> None:
+        """Открыть результат обработки файла (или папку результатов)."""
+        if not (0 <= index < len(self.files)):
+            return
+        src = self.files[index]
+        out_dir = paths.resolve_output_dir(self.out_var.get())
+        for suffix in (".txt", ".docx", ".srt", ".vtt", ".json"):
+            candidate = out_dir / (src.stem + suffix)
+            if candidate.exists():
+                try:
+                    os.startfile(str(candidate))
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(out_dir))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _add_files(self) -> None:
         try:
@@ -738,6 +1059,7 @@ class App(tk.Tk):
 
     def _clear_files(self) -> None:
         self.files.clear()
+        self._file_status.clear()
         self._refresh_files()
 
     def _on_drop(self, dropped: list[str]) -> None:
@@ -807,8 +1129,10 @@ class App(tk.Tk):
         if not data:
             return
         try:
+            is_key = entry in (getattr(self, "cloud_key_entry", None),
+                               getattr(self, "_wizard_key_entry", None))
             entry.focus_set()
-            if entry is getattr(self, "cloud_key_entry", None):
+            if is_key:
                 # ключ вставляется целиком, а не дописывается к уже сохранённому
                 entry.delete(0, "end")
             elif entry.selection_present():
@@ -817,7 +1141,8 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         try:
-            if entry is getattr(self, "cloud_key_entry", None):
+            if entry in (getattr(self, "cloud_key_entry", None),
+                         getattr(self, "_wizard_key_entry", None)):
                 self._commit_cloud_key()
         except Exception:  # noqa: BLE001
             pass
@@ -833,7 +1158,7 @@ class App(tk.Tk):
                 saved = ""
             if saved:
                 self.cloud_key_var.set(saved)
-            self.cloud_key_state.set("ключ сохранён (зашифрован)" if saved else "ключ не задан")
+            self.cloud_key_state.set("ключ сохранён" if saved else "ключ не задан")
             return
         try:
             previous = secure_key.load()
@@ -843,7 +1168,7 @@ class App(tk.Tk):
             if key != previous:
                 secure_key.save(key)
                 self._log("ключ API DeepSeek сохранён (зашифрован локально)")
-            self.cloud_key_state.set("ключ сохранён (зашифрован)")
+            self.cloud_key_state.set("ключ сохранён")
         except Exception as e:  # noqa: BLE001
             self._log(f"✗ не удалось сохранить ключ: {type(e).__name__}: {e}")
 
@@ -885,7 +1210,7 @@ class App(tk.Tk):
         """Сохраняет настройки и последнюю открытую папку."""
         keys = ("engine", "gigaam_model", "model", "language", "formats", "timestamps", "diarize",
                 "speakers", "max_speakers", "speaker_names", "output_dir", "summary", "last_dir",
-                "cloud_api_key", "cloud_base_url", "check_model_updates")
+                "cloud_api_key", "cloud_base_url", "check_model_updates", "wizard_done")
         src = cfg or self.cfg
         try:
             paths.save_config({**self.cfg, **{k: src[k] for k in keys if k in src}})
@@ -958,14 +1283,17 @@ class App(tk.Tk):
         self._save_settings(cfg)
         self.cfg = cfg
         self.cancel_event.clear()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
+        self.start_btn.set_enabled(False)
+        self.stop_btn.set_enabled(True)
         self.progress.configure(value=0)
         self.tabs.select(2)          # показываем журнал, чтобы был виден ход работы
         self.start_time = time.time()
         self.phase_var.set("Подготовка…")
         self.status_var.set("")
         self.elapsed_var.set("0:00")
+        self._stage_reset()
+        self._file_status = {f: "queued" for f in self.files}
+        self._refresh_files()
         self._activity(True)
         self.worker = threading.Thread(target=self._run, args=(cfg,), daemon=True)
         self.worker.start()
@@ -1018,6 +1346,7 @@ class App(tk.Tk):
             if self.cancel_event.is_set():
                 break
             q.put(("log", f"\n[{i + 1}/{total}] {f.name}"))
+            q.put(("file_start", i))
 
             def progress(frac: float, note: str, i=i) -> None:
                 q.put(("progress", (i + frac) / total * 100, note, i + 1, total))
@@ -1036,15 +1365,19 @@ class App(tk.Tk):
                                   f"{res['segments']}{spk}"))
                     for out in res["outputs"]:
                         q.put(("log", f"   → {Path(out).name}"))
+                    q.put(("file_done", i, True))
                 else:
                     q.put(("log", "   ! речь не найдена"))
                     ok += 1
+                    q.put(("file_done", i, True))
             except Cancelled:
                 q.put(("log", "   остановлено"))
+                q.put(("file_done", i, "cancelled"))
                 break
             except Exception as e:  # noqa: BLE001
                 failed += 1
                 q.put(("log", f"   ✗ {type(e).__name__}: {e}"))
+                q.put(("file_done", i, False))
         q.put(("done", ok, failed))
 
     # ---------------------------------------------------------------- queue
@@ -1085,17 +1418,42 @@ class App(tk.Tk):
                             self._models_progress_var.set(text)
                     if text:
                         self.status_var.set(text)
+                    wbar = getattr(self, "_wizard_bar", None)
+                    if wbar is not None and wbar.winfo_exists():
+                        if pct is not None:
+                            wbar.configure(value=float(pct))
+                        if text:
+                            self._wizard_progress_var.set(text)
                 elif kind == "models_done":
                     bar = getattr(self, "_models_bar", None)
                     if bar is not None and bar.winfo_exists():
                         bar.configure(value=100)
                         self._models_progress_var.set("Готово")
+                    if getattr(self, "_wizard_downloading", False) and self._wizard_exists():
+                        self._wizard_downloading = False
+                        try:
+                            self._wizard_progress_var.set("Готово — нажмите «Готово»")
+                            self._wizard_next.set_text("Готово")
+                            self._wizard_next.set_enabled(True)
+                        except Exception:  # noqa: BLE001
+                            pass
                 elif kind == "stage":
                     number, count, title = msg[1], msg[2], msg[3]
                     self.phase_var.set(f"Этап {number} из {count}: {title}")
                     self._log(f"▶ этап {number}/{count}: {title}")
+                    self._stage_update(number, count, title)
                     # у этих этапов нет точного процента — включаем «живой» индикатор
                     self._activity(title in ("определение спикеров", "резюме встречи"))
+                elif kind == "file_start":
+                    index = msg[1]
+                    self._file_status[self.files[index]] = "running"
+                    self.file_rows.set_status(index, "running")
+                    self._stage_reset()
+                elif kind == "file_done":
+                    index, result = msg[1], msg[2]
+                    status = "done" if result is True else ("cancelled" if result == "cancelled" else "error")
+                    self._file_status[self.files[index]] = status
+                    self.file_rows.set_status(index, status)
                 elif kind == "progress":
                     pct, note, idx, total = msg[1:]
                     self.progress.configure(value=pct)
@@ -1119,8 +1477,8 @@ class App(tk.Tk):
         self.after(120, self._poll)
 
     def _reset_buttons(self) -> None:
-        self.start_btn.configure(state="normal")
-        self.stop_btn.configure(state="disabled")
+        self.start_btn.set_enabled(True)
+        self.stop_btn.set_enabled(False)
         self.start_time = None
 
 
