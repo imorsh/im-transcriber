@@ -16,7 +16,7 @@ from . import cuda, models, paths
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -226,6 +226,16 @@ class App(tk.Tk):
             self.model_cb.configure(values=wmodels)
             if self.model_var.get() not in wmodels:
                 self.model_var.set(wmodels[0])
+        whisper_label = "whisper (GPU)" if self._gpu else "whisper (CPU)"
+        values = [whisper_label]
+        if giga_installed:
+            values.append("gigaam (CPU)")
+        if "nemo-ru-ctc" in all_models:
+            values.append("nemo (CPU)")
+        values.append("облако (DeepSeek)")
+        self.engine_cb.configure(values=values)
+        if self.engine_var.get() not in values:
+            self.engine_var.set(values[0])
         self._sync_engine()
 
     def _open_models_window(self) -> None:
