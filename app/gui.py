@@ -12,11 +12,11 @@ import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import cuda, models, paths
+from . import cuda, models, paths, secure_key
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -587,15 +587,17 @@ class App(tk.Tk):
         cloud_key_row = ttk.Frame(opts)
         cloud_key_row.pack(fill="x", padx=8, pady=(0, 4))
         ttk.Label(cloud_key_row, text="Ключ API DeepSeek:").pack(side="left")
-        self.cloud_key_var = tk.StringVar(value=self.cfg.get("cloud_api_key", ""))
+        # сам ключ в поле не показываем: он хранится зашифрованным (DPAPI)
+        self.cloud_key_var = tk.StringVar(value="")
         self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
                                          show="•", width=30)
         self.cloud_key_entry.pack(side="left", padx=6)
         ttk.Button(cloud_key_row, text="Вставить", width=9,
                    command=lambda: self._paste_entry(self.cloud_key_entry)).pack(side="left")
-        self.show_key_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(cloud_key_row, text="показать", variable=self.show_key_var,
-                        command=self._toggle_key_visibility).pack(side="left", padx=6)
+        self.cloud_key_state = tk.StringVar(
+            value="ключ сохранён (зашифрован)" if secure_key.has() else "ключ не задан")
+        ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
+                  foreground="#666").pack(side="left", padx=6)
 
         cloud_url_row = ttk.Frame(opts)
         cloud_url_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -607,6 +609,8 @@ class App(tk.Tk):
                   foreground="#666").pack(side="left", padx=6)
         self._attach_entry_menu(self.cloud_key_entry)
         self._attach_entry_menu(self.cloud_url_entry)
+        self.cloud_key_entry.bind("<FocusOut>", lambda _e: self._commit_cloud_key())
+        self.cloud_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
 
         model_row = ttk.Frame(opts)
         model_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -788,12 +792,24 @@ class App(tk.Tk):
             entry.insert("insert", data)
         except Exception:  # noqa: BLE001
             pass
-
-    def _toggle_key_visibility(self) -> None:
         try:
-            self.cloud_key_entry.configure(show="" if self.show_key_var.get() else "•")
+            if entry is getattr(self, "cloud_key_entry", None):
+                self._commit_cloud_key()
         except Exception:  # noqa: BLE001
             pass
+
+    def _commit_cloud_key(self) -> None:
+        """Шифрует введённый ключ и убирает его из поля ввода и config.json."""
+        key = self.cloud_key_var.get().strip()
+        if not key:
+            return
+        try:
+            secure_key.save(key)
+            self.cloud_key_var.set("")
+            self.cloud_key_state.set("ключ сохранён (зашифрован)")
+            self._log("ключ API DeepSeek сохранён (зашифрован локально)")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"✗ не удалось сохранить ключ: {type(e).__name__}: {e}")
 
     def _attach_entry_menu(self, entry) -> None:
         """Правая кнопка мыши в поле: Вставить / Копировать / Вырезать / Очистить."""
@@ -818,11 +834,16 @@ class App(tk.Tk):
 
         entry.bind("<Button-3>", popup)
 
-        def ctrl_v(_event, e=entry):
-            self._paste_entry(e)
-            return "break"
+        def ctrl_key(event, e=entry):
+            # раскладка может быть русской: Ctrl+«в» приходит как Cyrillic_em,
+            # поэтому ориентируемся ещё и на виртуальный код клавиши V (86)
+            keysym = str(event.keysym).lower()
+            if event.keycode == 86 or keysym in ("v", "cyrillic_em", "insert"):
+                self._paste_entry(e)
+                return "break"
+            return None
 
-        entry.bind("<Control-v>", ctrl_v)
+        entry.bind("<Control-KeyPress>", ctrl_key)
 
     def _save_settings(self, cfg: dict | None = None) -> None:
         """Сохраняет настройки и последнюю открытую папку."""
@@ -863,7 +884,8 @@ class App(tk.Tk):
             "speaker_names": self.names_var.get().strip(),
             "output_dir": self.out_var.get(),
             "summary": bool(self.summary_var.get()),
-            "cloud_api_key": self.cloud_key_var.get().strip(),
+            # ключ хранится зашифрованным отдельно, в config.json его нет
+            "cloud_api_key": "",
             "cloud_base_url": self.cloud_url_var.get().strip(),
             "check_model_updates": bool(self.upd_var.get()),
         })
@@ -888,7 +910,8 @@ class App(tk.Tk):
                                             "Проверьте: transcribe.bat --check")
                 return
         elif cfg["engine"] == "cloud":
-            if not cfg.get("cloud_api_key"):
+            self._commit_cloud_key()
+            if not (secure_key.has() or os.environ.get("DEEPSEEK_API_KEY")):
                 messagebox.showerror(TITLE, "Для облачного распознавания укажите ключ API DeepSeek "
                                             "(вкладка «Настройки», поле «Ключ API DeepSeek»).")
                 return

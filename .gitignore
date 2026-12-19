@@ -17,6 +17,7 @@ __pycache__/
 config.json
 config.local.json
 .github_token
+.secrets/
 *.key
 
 # Бинарники llama.cpp (скачиваются отдельно, см. README)

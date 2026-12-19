@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import cuda, paths
+from . import secure_key
 from .asr import AsrEngine, AsrError, decode_audio_16k
 from .cloud import CloudEngine, CloudError
 from .diarize import DiarizationError, diarize
@@ -103,7 +104,8 @@ class Pipeline:
                                         num_threads=int(cfg.get("num_threads", 4)))
         elif self.engine_kind == "cloud":
             self.engine = CloudEngine(
-                api_key=cfg.get("cloud_api_key") or os.environ.get("DEEPSEEK_API_KEY", ""),
+                api_key=(cfg.get("cloud_api_key") or os.environ.get("DEEPSEEK_API_KEY", "")
+                         or secure_key.load()),
                 base_url=cfg.get("cloud_base_url") or "",
                 on_status=self.on_status,
             )
@@ -434,7 +436,8 @@ def do_check() -> int:
         print("GigaAM      : нет моделей")
     nemo_ok = "nemo-ru-ctc" in paths.available_gigaam_models()
     print(f"NeMo ru     : {paths.gigaam_variant_label('nemo-ru-ctc') if nemo_ok else 'нет модели'}")
-    cloud_key = os.environ.get("DEEPSEEK_API_KEY") or paths.load_config().get("cloud_api_key") or ""
+    cloud_key = (os.environ.get("DEEPSEEK_API_KEY") or secure_key.load()
+                 or paths.load_config().get("cloud_api_key") or "")
     print(f"Облако      : {'ключ API задан' if cloud_key else 'ключ API не задан (движок cloud)'}")
     seg, emb = paths.available_diar_models()
     print(f"Диаризация  : {'готова' if seg and emb else 'нет моделей'}")

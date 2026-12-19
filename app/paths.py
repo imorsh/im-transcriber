@@ -117,6 +117,7 @@ DEFAULT_CONFIG: dict = {
 
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
+    migrated = False
     try:
         # utf-8-sig: tolerates a BOM that Notepad/PowerShell may add
         with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
@@ -125,6 +126,17 @@ def load_config() -> dict:
             cfg.update(data)
     except Exception:
         pass
+    # Миграция: открытый ключ API из config.json -> зашифрованный файл (.secrets)
+    if str(cfg.get("cloud_api_key") or "").strip():
+        try:
+            from . import secure_key
+            secure_key.save(cfg["cloud_api_key"])
+            cfg["cloud_api_key"] = ""
+            migrated = True
+        except Exception:
+            pass
+    if migrated:
+        save_config(cfg)
     return cfg
 
 
