@@ -16,7 +16,7 @@ from . import cuda, models, paths
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -541,8 +541,10 @@ class App(tk.Tk):
 
         ttk.Label(grid, text="Папка результатов:").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.out_var = tk.StringVar(value=str(paths.resolve_output_dir(self.cfg.get("output_dir"))))
-        ttk.Entry(grid, textvariable=self.out_var).grid(row=1, column=1, columnspan=2,
-                                                        sticky="ew", padx=(4, 4), pady=(8, 0))
+        self.out_entry = ttk.Entry(grid, textvariable=self.out_var)
+        self.out_entry.grid(row=1, column=1, columnspan=2,
+                            sticky="ew", padx=(4, 4), pady=(8, 0))
+        self._attach_entry_menu(self.out_entry)
         ttk.Button(grid, text="…", width=3, command=self._pick_out).grid(row=1, column=3,
                                                                         sticky="w", pady=(8, 0))
 
@@ -563,8 +565,9 @@ class App(tk.Tk):
         names_row.pack(fill="x", padx=8, pady=(0, 6))
         ttk.Label(names_row, text="Имена спикеров (через запятую):").pack(side="left")
         self.names_var = tk.StringVar(value=self.cfg.get("speaker_names", ""))
-        ttk.Entry(names_row, textvariable=self.names_var).pack(side="left", fill="x",
-                                                               expand=True, padx=6)
+        self.names_entry = ttk.Entry(names_row, textvariable=self.names_var)
+        self.names_entry.pack(side="left", fill="x", expand=True, padx=6)
+        self._attach_entry_menu(self.names_entry)
 
         fmt_row = ttk.Frame(opts)
         fmt_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -581,14 +584,29 @@ class App(tk.Tk):
         ttk.Checkbutton(ts_row, text="Таймкоды в тексте (TXT и DOCX)",
                         variable=self.ts_var).pack(side="left")
 
-        cloud_row = ttk.Frame(opts)
-        cloud_row.pack(fill="x", padx=8, pady=(0, 8))
-        ttk.Label(cloud_row, text="Ключ API DeepSeek:").pack(side="left")
+        cloud_key_row = ttk.Frame(opts)
+        cloud_key_row.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(cloud_key_row, text="Ключ API DeepSeek:").pack(side="left")
         self.cloud_key_var = tk.StringVar(value=self.cfg.get("cloud_api_key", ""))
-        ttk.Entry(cloud_row, textvariable=self.cloud_key_var, show="•", width=30).pack(side="left", padx=6)
-        ttk.Label(cloud_row, text="URL:").pack(side="left")
+        self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
+                                         show="•", width=30)
+        self.cloud_key_entry.pack(side="left", padx=6)
+        ttk.Button(cloud_key_row, text="Вставить", width=9,
+                   command=lambda: self._paste_entry(self.cloud_key_entry)).pack(side="left")
+        self.show_key_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(cloud_key_row, text="показать", variable=self.show_key_var,
+                        command=self._toggle_key_visibility).pack(side="left", padx=6)
+
+        cloud_url_row = ttk.Frame(opts)
+        cloud_url_row.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Label(cloud_url_row, text="URL API:").pack(side="left")
         self.cloud_url_var = tk.StringVar(value=self.cfg.get("cloud_base_url", "https://api.deepseek.com"))
-        ttk.Entry(cloud_row, textvariable=self.cloud_url_var, width=26).pack(side="left", padx=6)
+        self.cloud_url_entry = ttk.Entry(cloud_url_row, textvariable=self.cloud_url_var, width=38)
+        self.cloud_url_entry.pack(side="left", padx=6)
+        ttk.Label(cloud_url_row, text="по умолчанию: api.deepseek.com",
+                  foreground="#666").pack(side="left", padx=6)
+        self._attach_entry_menu(self.cloud_key_entry)
+        self._attach_entry_menu(self.cloud_url_entry)
 
         model_row = ttk.Frame(opts)
         model_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -754,6 +772,57 @@ class App(tk.Tk):
             except Exception:  # noqa: BLE001
                 continue
         return ""
+
+    def _paste_entry(self, entry) -> None:
+        """Вставляет текст из буфера обмена в поле (кнопка «Вставить»/меню)."""
+        try:
+            data = self.clipboard_get()
+        except Exception:  # noqa: BLE001
+            return
+        if not data:
+            return
+        try:
+            entry.focus_set()
+            if entry.selection_present():
+                entry.delete("sel.first", "sel.last")
+            entry.insert("insert", data)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _toggle_key_visibility(self) -> None:
+        try:
+            self.cloud_key_entry.configure(show="" if self.show_key_var.get() else "•")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _attach_entry_menu(self, entry) -> None:
+        """Правая кнопка мыши в поле: Вставить / Копировать / Вырезать / Очистить."""
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="Вставить", command=lambda e=entry: self._paste_entry(e))
+        menu.add_command(label="Копировать", command=lambda e=entry: e.event_generate("<<Copy>>"))
+        menu.add_command(label="Вырезать", command=lambda e=entry: e.event_generate("<<Cut>>"))
+        menu.add_command(label="Выделить всё",
+                         command=lambda e=entry: (e.focus_set(), e.selection_range(0, "end")))
+        menu.add_separator()
+        menu.add_command(label="Очистить", command=lambda e=entry: e.delete(0, "end"))
+
+        def popup(event, e=entry, m=menu):
+            try:
+                e.focus_set()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                m.tk_popup(event.x_root, event.y_root)
+            finally:
+                m.grab_release()
+
+        entry.bind("<Button-3>", popup)
+
+        def ctrl_v(_event, e=entry):
+            self._paste_entry(e)
+            return "break"
+
+        entry.bind("<Control-v>", ctrl_v)
 
     def _save_settings(self, cfg: dict | None = None) -> None:
         """Сохраняет настройки и последнюю открытую папку."""
