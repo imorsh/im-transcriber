@@ -17,7 +17,7 @@ from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -812,6 +812,12 @@ class App(tk.Tk):
         # --- progress / actions: белая карточка внизу
         bottom_card = ui.Card(bottom, padding=10)
         bottom_card.pack(fill="x")
+        footer = tk.Frame(bottom, bg=ui.BG)
+        footer.pack(fill="x", pady=(2, 0))
+        self.author_label = tk.Label(footer, text="github.com/imorsh", bg=ui.BG,
+                                     fg=ui.MUTED, font=self._small_font, cursor="hand2")
+        self.author_label.pack(side="right")
+        self.author_label.bind("<Button-1>", lambda _e: self._open_author())
         prog = bottom_card.body
         head = tk.Frame(prog, bg=ui.CARD)
         head.pack(fill="x")
@@ -822,6 +828,9 @@ class App(tk.Tk):
         self.elapsed_var = tk.StringVar(value="")
         ttk.Label(head, textvariable=self.elapsed_var, foreground=ui.MUTED,
                   background=ui.CARD).pack(side="right")
+        self.rate_var = tk.StringVar(value="")
+        ttk.Label(head, textvariable=self.rate_var, foreground=ui.ACCENT,
+                  background=ui.CARD).pack(side="right", padx=(0, 12))
 
         # сегменты этапов
         self.stage_frame = tk.Frame(prog, bg=ui.CARD)
@@ -1309,6 +1318,7 @@ class App(tk.Tk):
         self.phase_var.set("Подготовка…")
         self.status_var.set("")
         self.elapsed_var.set("0:00")
+        self.rate_var.set("")
         self._stage_reset()
         self._file_status = {f: "queued" for f in self.files}
         self._refresh_files()
@@ -1333,10 +1343,47 @@ class App(tk.Tk):
             if self.activity.winfo_ismapped():
                 self.activity.pack_forget()
 
+    def _open_author(self) -> None:
+        try:
+            import webbrowser
+            webbrowser.open("https://github.com/imorsh")
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _fmt_eta(seconds: float) -> str:
+        total = max(0, int(round(seconds)))
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        if h:
+            return f"{h}:{m:02d}:{s:02d}"
+        return f"{m}:{s:02d}"
+
+    def _update_rate(self) -> None:
+        """Оставшееся время и скорость относительно длительности аудио."""
+        try:
+            total_audio = sum((self._durations.get(f, 0.0) or 0.0) for f in self.files)
+            pct = float(self.progress["value"])
+        except Exception:  # noqa: BLE001
+            return
+        if total_audio <= 0 or not self.start_time:
+            self.rate_var.set("")
+            return
+        spent = max(1.0, time.time() - self.start_time)
+        done_audio = total_audio * min(100.0, max(0.0, pct)) / 100.0
+        speed = done_audio / spent
+        if pct <= 0.5 or speed <= 0:
+            self.rate_var.set("")
+            return
+        remaining = max(0.0, total_audio - done_audio)
+        eta = remaining / speed
+        self.rate_var.set(f"осталось ~{self._fmt_eta(eta)} · скорость ×{speed:.1f}")
+
     def _tick(self) -> None:
         if self.worker is not None and self.worker.is_alive() and self.start_time:
             spent = int(time.time() - self.start_time)
             self.elapsed_var.set(f"прошло {spent // 60}:{spent % 60:02d}")
+            self._update_rate()
         self.after(1000, self._tick)
 
     def _stop(self) -> None:
@@ -1486,6 +1533,7 @@ class App(tk.Tk):
                     self._activity(False)
                     self.phase_var.set("Ошибка")
                     self.status_var.set("")
+                    self.rate_var.set("")
                     messagebox.showerror(TITLE, msg[1])
                     self._reset_buttons()
                 elif kind == "done":
@@ -1495,6 +1543,13 @@ class App(tk.Tk):
                     self.phase_var.set(f"Готово: успешно {ok}, ошибок {failed}")
                     if failed == 0:
                         self._stage_all_done()
+                    try:
+                        total_audio = sum(self._durations.get(f, 0.0) or 0.0 for f in self.files)
+                        spent = max(1.0, (time.time() - (self.start_time or time.time())))
+                        self.rate_var.set(f"скорость ×{total_audio / spent:.1f}"
+                                          if total_audio > 0 else "")
+                    except Exception:  # noqa: BLE001
+                        pass
                     self._show_done(ok, failed)
                     self.status_var.set("")
                     self._log(f"\nИтого: успешно {ok}, ошибок {failed}")
