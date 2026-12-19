@@ -16,7 +16,7 @@ from . import cuda, models, paths, secure_key
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -363,6 +363,14 @@ class App(tk.Tk):
 
     def _sync_engine(self) -> None:
         chosen = self.engine_var.get()
+        # цветная плашка в шапке: локально (зелёная) / облако (красная) — видна всегда
+        if chosen.startswith("облако"):
+            self.mode_badge.configure(text="ОБЛАКО · DeepSeek", foreground="#c62828")
+            self.mode_hint.configure(text="аудио уходит на сервер DeepSeek",
+                                     foreground="#c62828")
+        else:
+            self.mode_badge.configure(text="локально", foreground="#1b7f3b")
+            self.mode_hint.configure(text="аудио не покидает компьютер", foreground="#666")
         if chosen.startswith("облако"):
             self.model_cb.configure(state="disabled")
             self.giga_cb.configure(state="disabled")
@@ -403,9 +411,20 @@ class App(tk.Tk):
 
         header = ttk.Frame(self)
         header.pack(fill="x", **pad)
-        ttk.Label(header, text="🎙  Транскрибатор аудио", font=("Segoe UI", 19, "bold")).pack(side="left")
-        ttk.Label(header, text="офлайн · русский · спикеры",
-                  foreground="#666").pack(side="left", padx=10)
+        header_line1 = ttk.Frame(header)
+        header_line1.pack(fill="x")
+        ttk.Label(header_line1, text="🎙  Транскрибатор аудио",
+                  font=("Segoe UI", 19, "bold")).pack(side="left")
+        self.mode_badge = ttk.Label(header_line1, text="локально",
+                                    font=("Segoe UI", 14, "bold"), foreground="#1b7f3b")
+        self.mode_badge.pack(side="right")
+        header_line2 = ttk.Frame(header)
+        header_line2.pack(fill="x")
+        ttk.Label(header_line2, text="русский · спикеры",
+                  foreground="#666").pack(side="left")
+        self.mode_hint = ttk.Label(header_line2, text="аудио не покидает компьютер",
+                                   foreground="#666")
+        self.mode_hint.pack(side="left", padx=10)
 
         # --- вкладки: при 200–225 % масштаба окно высотой ~400 px, и держать все блоки
         # одновременно на экране невозможно — каждому даём свою вкладку
@@ -626,7 +645,7 @@ class App(tk.Tk):
         self.summary_var = tk.BooleanVar(value=bool(self.cfg.get("summary", False)))
         ttk.Checkbutton(summary_row, text="Сделать резюме встречи (локальная LLM)",
                         variable=self.summary_var).pack(side="left")
-        ttk.Label(summary_row, text="  офлайн; несколько минут для длинной встречи",
+        ttk.Label(summary_row, text="  локально; несколько минут для длинной встречи",
                   foreground="#666").pack(side="left")
 
         # --- progress / actions (нижний блок всегда на экране)

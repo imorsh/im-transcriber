@@ -25,8 +25,15 @@ if not exist "%ROOT%.venv\Scripts\python.exe" (
         exit /b 1
     )
 )
-"%ROOT%.venv\Scripts\python.exe" -m pip install --upgrade pip
-"%ROOT%.venv\Scripts\python.exe" -m pip install -r "%ROOT%requirements.txt"
+set "VENV_PY=%ROOT%.venv\Scripts\python.exe"
+"%VENV_PY%" -m pip install --upgrade pip >nul 2>nul
+if exist "%ROOT%vendor\wheels\" goto :local_wheels
+"%VENV_PY%" -m pip install -r "%ROOT%requirements.txt"
+goto :installed
+:local_wheels
+echo Installing from local wheels vendor\wheels ^(offline^) ...
+"%VENV_PY%" -m pip install --no-index --find-links "%ROOT%vendor\wheels" -r "%ROOT%requirements.txt"
+:installed
 if errorlevel 1 (
     echo.
     echo Installation failed - see messages above.
