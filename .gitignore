@@ -1,0 +1,34 @@
+# Локальные модели — не в репозитории (скачиваются программой)
+models/
+
+# Аудио, результаты, логи
+in/
+out/
+logs/
+
+# Портативный Python / виртуальные окружения
+.python/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Личные настройки и секреты
+config.json
+config.local.json
+.github_token
+*.key
+
+# Бинарники llama.cpp (скачиваются отдельно, см. README)
+vendor/llama/
+vendor/llama_vulkan/
+
+# Прежняя версия вендоренного onnx-asr (резервная копия)
+vendor/onnx_asr_0.12.0_backup/
+
+# Временное
+_tmp/
+_backup/
+Stenograf-Portable/
+*.log
+*.tmp
