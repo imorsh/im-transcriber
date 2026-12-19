@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import tarfile
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Callable
 
@@ -120,6 +122,42 @@ CATALOG: dict[str, dict] = {
         ],
         "size_mb": 27,
     },
+    "diar-seg": {
+        "label": "pyannote segmentation 3.0 · разметка речи для спикеров",
+        "kind": "diar",
+        "dir": "diarization",
+        "repo": "",
+        "urls": {
+            "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2":
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                "speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        },
+        "files": [
+            ("sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+             "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"),
+        ],
+        "archive": {"type": "tar", "extract": "models/diarization"},
+        "check": [
+            "models/diarization/segmentation/model.int8.onnx",
+            "models/diarization/sherpa-onnx-pyannote-segmentation-3-0/model.int8.onnx",
+        ],
+        "size_mb": 7,
+    },
+    "llama-server": {
+        "label": "llama-server (CPU) · движок для резюме",
+        "kind": "llm",
+        "dir": "",
+        "repo": "",
+        "urls": {
+            "llama-cpu.zip":
+                "https://github.com/ggml-org/llama.cpp/releases/download/"
+                "b13525/llama-b13525-bin-win-cpu-x64.zip",
+        },
+        "files": [("llama-cpu.zip", "llama-cpu.zip")],
+        "archive": {"type": "zip", "extract": "vendor/llama"},
+        "check": ["vendor/llama/llama-server.exe"],
+        "size_mb": 28,
+    },
 }
 
 
@@ -134,8 +172,10 @@ def is_installed(model_id: str) -> bool:
     spec = CATALOG.get(model_id)
     if not spec:
         return False
-    folder = model_dir(model_id)
     try:
+        if spec.get("check"):
+            return any((paths.ROOT / rel).exists() for rel in spec["check"])
+        folder = model_dir(model_id)
         return all((folder / local).exists() for local, _ in spec["files"])
     except Exception:  # noqa: BLE001
         return False
@@ -162,6 +202,8 @@ def download(model_id: str, on_progress: Callable[[str, int, int], None] | None 
              on_status: Callable[[str], None] | None = None) -> Path:
     """Скачивает все файлы модели. Уже скачанные не перекачивает."""
     spec = CATALOG[model_id]
+    if spec.get("archive"):
+        return _download_archive(model_id, on_progress, on_status)
     folder = model_dir(model_id)
     folder.mkdir(parents=True, exist_ok=True)
     status = on_status or (lambda _m: None)
@@ -187,6 +229,57 @@ def download(model_id: str, on_progress: Callable[[str, int, int], None] | None 
     _write_manifest(model_id)
     status(f"{spec['label']}: готово")
     return folder
+
+
+def _extract_archive(archive: Path, kind: str, target: Path) -> None:
+    """Распаковка zip/tar в target с защитой от выхода за пределы каталога."""
+    target.mkdir(parents=True, exist_ok=True)
+    root = target.resolve()
+    if kind == "zip":
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.namelist():
+                dest = (target / member).resolve()
+                if dest == root or root in dest.parents:
+                    zf.extract(member, target)
+        return
+    with tarfile.open(archive, "r:*") as tf:
+        try:
+            tf.extractall(target, filter="data")
+        except TypeError:      # старые версии Python
+            tf.extractall(target)
+
+
+def _download_archive(model_id: str, on_progress, on_status) -> Path:
+    """Скачивает архив и распаковывает его (сегментация спикеров, llama-server)."""
+    spec = CATALOG[model_id]
+    status = on_status or (lambda _m: None)
+    local, repo_path = spec["files"][0]
+    cache = paths.ROOT / ".cache_downloads"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / local
+    status(f"Скачиваю {local}…")
+
+    def cb(done: int, total: int) -> None:
+        if on_progress:
+            try:
+                on_progress(local, done, total)
+            except Exception:  # noqa: BLE001
+                pass
+
+    model_downloader.download_file(file_url(model_id, repo_path), archive, on_progress=cb)
+    if not archive.exists() or archive.stat().st_size == 0:
+        raise RuntimeError(f"файл не скачался: {local}")
+    target = paths.ROOT / spec["archive"]["extract"]
+    status("Распаковываю…")
+    _extract_archive(archive, spec["archive"].get("type", "zip"), target)
+    try:
+        archive.unlink()
+    except OSError:
+        pass
+    if spec.get("check") and not is_installed(model_id):
+        raise RuntimeError(f"после распаковки не найден {spec['check'][0]}")
+    status(f"{spec['label']}: готово")
+    return target
 
 
 def _write_manifest(model_id: str) -> None:

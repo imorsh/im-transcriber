@@ -17,7 +17,7 @@ from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -416,6 +416,10 @@ class App(tk.Tk):
         else:
             self._select_default_model()
         self._sync_model()
+        try:
+            self._sync_options_availability()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _open_models_window(self) -> None:
         """Окно со списком моделей: что установлено, что можно скачать."""
@@ -786,8 +790,12 @@ class App(tk.Tk):
         diar_row = ttk.Frame(opts)
         diar_row.pack(fill="x", padx=8, pady=(0, 2))
         self.diar_var = tk.BooleanVar(value=bool(self.cfg.get("diarize", True)))
-        ttk.Checkbutton(diar_row, text="Разделять по спикерам (число голосов — авто)",
-                        variable=self.diar_var).pack(side="left")
+        self.diar_cb = ttk.Checkbutton(diar_row,
+                                       text="Разделять по спикерам (число голосов — авто)",
+                                       variable=self.diar_var)
+        self.diar_cb.pack(side="left")
+        self.diar_note = ttk.Label(diar_row, text="", foreground=ui.WARN, wraplength=360)
+        self.diar_note.pack(side="left", padx=8)
         self.speakers_var = None
         self.maxspk_var = None
         self.names_var = None
@@ -801,10 +809,14 @@ class App(tk.Tk):
         summary_row = ttk.Frame(opts)
         summary_row.pack(fill="x", padx=8, pady=(0, 4))
         self.summary_var = tk.BooleanVar(value=bool(self.cfg.get("summary", False)))
-        ttk.Checkbutton(summary_row, text="Сделать резюме встречи (локальная LLM)",
-                        variable=self.summary_var).pack(side="left")
-        ttk.Label(summary_row, text="  локально; несколько минут для длинной встречи",
-                  foreground=ui.MUTED).pack(side="left")
+        self.summary_cb = ttk.Checkbutton(summary_row,
+                                          text="Сделать резюме встречи (локальная LLM)",
+                                          variable=self.summary_var)
+        self.summary_cb.pack(side="left")
+        self.summary_hint = ttk.Label(
+            summary_row, text="  локально; несколько минут для длинной встречи",
+            foreground=ui.MUTED, wraplength=380)
+        self.summary_hint.pack(side="left")
 
         # ключ DeepSeek — отдельно, в самом низу настроек (вне блока результатов)
         tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(6, 4))
@@ -901,6 +913,50 @@ class App(tk.Tk):
         self.log.tag_configure("ok", foreground=ui.LOCAL_COLOR)
         self.log.tag_configure("stage", foreground=ui.ACCENT, font=("Segoe UI", 10, "bold"))
         self.log.tag_configure("head", foreground=ui.ACCENT, font=("Segoe UI", 10, "bold"))
+        self._sync_options_availability()
+
+    # ---------------------------------------------------- доступность опций
+    def _diar_ready(self) -> bool:
+        try:
+            seg, emb = paths.available_diar_models()
+            if not (seg and emb):
+                return False
+            import sherpa_onnx  # noqa: F401
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _summary_ready(self) -> bool:
+        try:
+            from .summarize import Summarizer
+            return Summarizer(on_status=lambda _m: None).available()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _sync_options_availability(self) -> None:
+        """Спикеры и резюме — только при наличии нужных моделей; иначе выключены и с пояснением."""
+        try:
+            if self._diar_ready():
+                self.diar_cb.configure(state="normal")
+                self.diar_note.configure(text="")
+            else:
+                self.diar_var.set(False)
+                self.diar_cb.configure(state="disabled")
+                self.diar_note.configure(
+                    text="недоступно: нет моделей спикеров — «Модели…»")
+            if self._summary_ready():
+                self.summary_cb.configure(state="normal")
+                self.summary_hint.configure(
+                    text="  локально; несколько минут для длинной встречи",
+                    foreground=ui.MUTED)
+            else:
+                self.summary_var.set(False)
+                self.summary_cb.configure(state="disabled")
+                self.summary_hint.configure(
+                    text="недоступно: нет модели резюме или llama-server — «Модели…»",
+                    foreground=ui.WARN)
+        except Exception:  # noqa: BLE001
+            pass
 
     # -------------------------------------------------------------- helpers
     def _log(self, msg: str) -> None:
@@ -1291,12 +1347,12 @@ class App(tk.Tk):
             "language": "auto",
             "formats": [f for f, v in self.fmt_vars.items() if v.get()] or ["txt"],
             "timestamps": bool(self.ts_var.get()),
-            "diarize": bool(self.diar_var.get()),
+            "diarize": bool(self.diar_var.get()) and self._diar_ready(),
             "speakers": 0,
             "max_speakers": int(self.cfg.get("max_speakers", 12) or 12),
             "speaker_names": "",
             "output_dir": self.out_var.get(),
-            "summary": bool(self.summary_var.get()),
+            "summary": bool(self.summary_var.get()) and self._summary_ready(),
             # ключ хранится зашифрованным отдельно, в config.json его нет
             "cloud_api_key": "",
             "cloud_base_url": self.cloud_url_var.get().strip(),

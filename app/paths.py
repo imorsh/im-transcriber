@@ -255,13 +255,14 @@ def available_diar_models() -> tuple[str | None, str | None]:
     for cand in (
         DIAR_DIR / "segmentation" / "model.int8.onnx",
         DIAR_DIR / "segmentation" / "model.onnx",
+        DIAR_DIR / "sherpa-onnx-pyannote-segmentation-3-0" / "model.int8.onnx",
         DIAR_DIR / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx",
     ):
         if cand.exists():
             seg = str(cand)
             break
     if seg is None and DIAR_DIR.is_dir():
-        for p in DIAR_DIR.rglob("model.onnx"):
+        for p in sorted(DIAR_DIR.rglob("model*.onnx")):
             if "segmentation" in str(p).lower() or "pyannote" in str(p).lower():
                 seg = str(p)
                 break
