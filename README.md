@@ -5,7 +5,7 @@
 распознавания через DeepSeek. По умолчанию всё работает на вашем компьютере:
 аудио никуда не отправляется.
 
-**Версия:** 1.0.9 · **Платформа:** Windows 10/11 (x64) · **Лицензия:** MIT
+**Версия:** 1.0.10 · **Платформа:** Windows 10/11 (x64) · **Лицензия:** MIT
 
 ---
 
@@ -72,6 +72,16 @@
 - Опционально: NVIDIA GPU (для Whisper; `pip install -r requirements-gpu.txt` в `.venv`)
   или Intel Arc (для резюме через сборку llama.cpp с Vulkan)
 - Модели скачиваются автоматически при первом запуске (или вручную через окно «Модели…»)
+
+**Whisper на GPU NVIDIA.** Дорабатывать ничего не нужно, если в том же окружении есть
+CUDA-библиотеки: `pip install -r requirements-gpu.txt` (nvidia-cublas-cu12 + nvidia-cudnn-cu12)
+и свежий драйвер NVIDIA. Приложение само находит их (`app/cuda.py`), выбирает `cuda` и
+`int8_float16`/`float16`; при ошибке загрузки автоматически откатывается на CPU. Проверка:
+`transcribe.bat --check` → «CUDA: да», «Видеокарта: …». GigaAM и распознавание через
+DeepSeek видеокарту не используют. В portable-архиве CUDA-библиотеки не включены
+(экономия ~2 ГБ) — для GPU установите `requirements-gpu.txt` в `.python` portable-сборки
+(`.python\cpython-3.12.15-windows-x86_64-none\python.exe -m pip install -r requirements-gpu.txt`)
+или ставьте из репозитория через `setup.bat`.
 
 ### Запуск
 

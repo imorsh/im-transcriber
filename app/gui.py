@@ -17,7 +17,7 @@ from . import cuda, models, paths, secure_key, ui
 from .transcribe import FORMATS_ALL, Cancelled, Pipeline, collect_files, resolve_model
 
 TITLE = "Локальный транскрибатор"
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 AUDIO_FILTER = [
     ("Аудио и видео", "*.mp3 *.wav *.m4a *.aac *.ogg *.opus *.flac *.wma *.amr "
                       "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.ts"),
@@ -149,7 +149,7 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self._drop = None
             self._log(f"! перетаскивание файлов недоступно: {type(e).__name__}: {e}")
-        self._sync_engine()
+        self._sync_model()
         self.after(120, self._poll)
         self.after(1000, self._tick)
         self.after(400, self._startup_model_check)
@@ -243,13 +243,10 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         if not skipped:
-            values = list(self.engine_cb["values"])
-            target = {"gigaam": "gigaam (CPU)",
-                      "cloud": "облако (DeepSeek)",
-                      "whisper": next((v for v in values if v.startswith("whisper")), None)}.get(choice)
-            if target and target in values:
-                self.engine_var.set(target)
-                self._sync_engine()
+            try:
+                self._select_model_kind(choice)
+            except Exception:  # noqa: BLE001
+                pass
         self.cfg["wizard_done"] = True
         try:
             self._save_settings(self._collect_cfg())
@@ -405,29 +402,15 @@ class App(tk.Tk):
 
     def _refresh_model_lists(self) -> None:
         """Перечитывает установленные модели после скачивания."""
-        all_models = paths.available_gigaam_models()
-        giga_installed = {v: p for v, p in all_models.items() if v in paths.GIGAAM_ORDER}
-        self._giga_variant_by_label = {
-            paths.gigaam_variant_label(v): v for v in paths.GIGAAM_ORDER if v in giga_installed}
-        self.giga_cb.configure(values=list(self._giga_variant_by_label))
-        if self._giga_variant_by_label and self.giga_var.get() not in self._giga_variant_by_label:
-            self.giga_var.set(list(self._giga_variant_by_label)[0])
-        wmodels = list(paths.available_whisper_models())
-        if wmodels:
-            self.model_cb.configure(values=wmodels)
-            if self.model_var.get() not in wmodels:
-                self.model_var.set(wmodels[0])
-        whisper_label = "whisper (GPU)" if self._gpu else "whisper (CPU)"
-        values = [whisper_label]
-        if giga_installed:
-            values.append("gigaam (CPU)")
-        if "nemo-ru-ctc" in all_models:
-            values.append("nemo (CPU)")
-        values.append("облако (DeepSeek)")
-        self.engine_cb.configure(values=values)
-        if self.engine_var.get() not in values:
-            self.engine_var.set(values[0])
-        self._sync_engine()
+        current = self.model_var.get() if hasattr(self, "model_var") else None
+        self._model_options_list = self._build_model_options()
+        self._model_by_label = {o[0]: (o[1], o[2]) for o in self._model_options_list}
+        self.model_cb.configure(values=[o[0] for o in self._model_options_list])
+        if current in self._model_by_label:
+            self.model_var.set(current)
+        else:
+            self._select_default_model()
+        self._sync_model()
 
     def _open_models_window(self) -> None:
         """Окно со списком моделей: что установлено, что можно скачать."""
@@ -531,38 +514,101 @@ class App(tk.Tk):
         "v3-ctc": "только рус · самый быстрый",
     }
 
-    def _sync_engine(self) -> None:
-        chosen = self.engine_var.get()
-        # цветная плашка в шапке: локально (зелёная) / облако (красная) — видна всегда
-        if chosen.startswith("облако"):
+    MODEL_LABELS = {
+        "v4-rnnt": "GigaAM v4 RNN-T",
+        "v4-ctc": "GigaAM v4 CTC",
+        "v3-rnnt": "GigaAM v3 RNN-T",
+        "v3-ctc": "GigaAM v3 CTC",
+        "nemo-ru-ctc": "NVIDIA FastConformer-ru",
+    }
+
+    def _build_model_options(self) -> list[tuple[str, str, str]]:
+        """Список (подпись, движок, идентификатор): движок+модель+локально/облако."""
+        options: list[tuple[str, str, str]] = []
+        all_models = paths.available_gigaam_models()
+        for v in paths.GIGAAM_ORDER:
+            if v in all_models:
+                title = self.MODEL_LABELS.get(v, paths.gigaam_variant_label(v))
+                lang = "ru+en" if v.startswith("v4") else "ru"
+                options.append((f"{title} · {lang} · локально", "gigaam", v))
+        if "nemo-ru-ctc" in all_models:
+            options.append(("NVIDIA FastConformer-ru · ru · локально", "nemo", "nemo-ru-ctc"))
+        for w in sorted(paths.available_whisper_models().keys()):
+            name = "Whisper large-v3-turbo" if "turbo" in w else f"Whisper {w}"
+            options.append((f"{name} · любые языки · локально", "whisper", w))
+        options.append(("DeepSeek · облако (API)", "cloud", ""))
+        return options
+
+    def _select_default_model(self) -> None:
+        self._model_by_label = {o[0]: (o[1], o[2]) for o in self._model_options_list}
+        cfg = self.cfg
+        wanted = (cfg.get("engine") or "whisper").lower()
+        target = None
+        for label, (kind, ident) in self._model_by_label.items():
+            if wanted == "cloud" and kind == "cloud":
+                target = label
+                break
+            if wanted == "nemo" and kind == "nemo":
+                target = label
+                break
+            if wanted == "gigaam" and kind == "gigaam":
+                if ident == paths.resolve_gigaam_variant(cfg.get("gigaam_model")):
+                    target = label
+                    break
+            if wanted == "whisper" and kind == "whisper" and ident == cfg.get("model"):
+                target = label
+                break
+        for wanted_kind in ("gigaam", "whisper", "cloud"):
+            if target is not None:
+                break
+            for label, (kind, _ident) in self._model_by_label.items():
+                if kind == wanted_kind:
+                    target = label
+                    break
+        self.model_var.set(target or next(iter(self._model_by_label), ""))
+
+    def _selected_model(self) -> tuple[str, str]:
+        return self._model_by_label.get(self.model_var.get(), ("cloud", ""))
+
+    def _select_model_kind(self, kind: str) -> None:
+        for label, (k, _ident) in getattr(self, "_model_by_label", {}).items():
+            if k == kind:
+                self.model_var.set(label)
+                break
+        self._sync_model()
+
+    def _model_hint(self, kind: str, ident: str) -> str:
+        if kind == "cloud":
+            return ("DeepSeek — распознавание в облаке: аудио кусками уходит на сервер "
+                    "DeepSeek, нужен интернет и ключ API (поле внизу настроек).")
+        if kind == "gigaam":
+            title = self.MODEL_LABELS.get(ident, paths.gigaam_variant_label(ident))
+            hint = self.VARIANT_HINTS.get(ident, "")
+            return f"{title} — {hint}. Локально, CPU, пунктуация сразу."
+        if kind == "nemo":
+            return ("NVIDIA FastConformer-ru — только русский, самый быстрый черновой вариант "
+                    "(без пунктуации). Локально, CPU.")
+        name = "large-v3-turbo" if ident == "large-v3-turbo" else ident
+        if getattr(self, "_gpu", False):
+            where = "Видеокарта NVIDIA найдена — будет использована."
+        else:
+            where = ("Видеокарта NVIDIA не найдена — работает на CPU (медленнее). Для GPU нужны "
+                     "драйвер NVIDIA и CUDA-библиотеки (requirements-gpu.txt).")
+        return f"Whisper {name} — любые языки, локально. {where}"
+
+    def _sync_model(self) -> None:
+        kind, ident = self._selected_model()
+        if kind == "cloud":
             self.mode_badge.configure(text="ОБЛАКО · DeepSeek", foreground="#c62828")
         else:
             self.mode_badge.configure(text="локально", foreground="#1b7f3b")
-        if chosen.startswith("облако"):
-            self.model_cb.configure(state="disabled")
-            self.giga_cb.configure(state="disabled")
-            self.engine_hint.configure(text="DeepSeek API · ключ в настройках")
-            self.giga_hint.configure(text="")
-            return
-        if chosen.startswith(("gigaam", "nemo")):
-            self.model_cb.configure(state="disabled")
-            if chosen.startswith("gigaam"):
-                self.giga_cb.configure(state="readonly")
-                self.engine_hint.configure(text="Сбер · CPU · пунктуация · без GPU")
-                self._sync_variant_hint()
-            else:
-                self.giga_cb.configure(state="disabled")
-                self.engine_hint.configure(text="NVIDIA · CPU · только русский")
-                self.giga_hint.configure(text="альтернатива GigaAM — сравните на своих записях")
-        else:
-            self.model_cb.configure(state="readonly")
-            self.giga_cb.configure(state="disabled")
-            self.engine_hint.configure(
-                text="GPU · любые языки" if self._gpu else "CPU · любые языки · видеокарты NVIDIA нет")
+        try:
+            self.model_hint.configure(text=self._model_hint(kind, ident))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _sync_variant_hint(self) -> None:
-        variant = self._giga_variant_by_label.get(self.giga_var.get())
-        self.giga_hint.configure(text=self.VARIANT_HINTS.get(variant, ""))
+        self._sync_model()
 
     # ------------------------------------------------------------------- UI
     def _build(self) -> None:
@@ -663,133 +709,56 @@ class App(tk.Tk):
                 anchor="w", padx=8, pady=(3, 0))
             tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(1, 2))
 
-        section("Движок и модель")
-
-        engine_row = ttk.Frame(opts)
-        engine_row.pack(fill="x", padx=8, pady=(0, 0))
-        ttk.Label(engine_row, text="Движок:").pack(side="left")
-        all_models = paths.available_gigaam_models()
-        gigaam_installed = {v: p for v, p in all_models.items() if v in paths.GIGAAM_ORDER}
-        gigaam_ok = paths.gigaam_ready()
-        nemo_ok = "nemo-ru-ctc" in all_models
+        # варианты моделей: один выпадающий список, движок определяется выбором
         self._gpu = cuda.cuda_available()
-        whisper_label = "whisper (GPU)" if self._gpu else "whisper (CPU)"
-        wanted = (self.cfg.get("engine") or "whisper").lower()
-        if wanted == "gigaam" and gigaam_ok:
-            default_engine = "gigaam (CPU)"
-        elif wanted == "nemo" and nemo_ok:
-            default_engine = "nemo (CPU)"
-        elif wanted == "cloud":
-            default_engine = "облако (DeepSeek)"
-        else:
-            default_engine = whisper_label
-        self.engine_var = tk.StringVar(value=default_engine)
-        engine_values = [whisper_label]
-        if gigaam_installed:
-            engine_values.append("gigaam (CPU)")
-        if nemo_ok:
-            engine_values.append("nemo (CPU)")
-        engine_values.append("облако (DeepSeek)")
-        self.engine_cb = ttk.Combobox(engine_row, textvariable=self.engine_var, values=engine_values,
-                                      state="readonly", width=16)
-        self.engine_cb.pack(side="left", padx=4)
-        self.engine_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_engine())
-        self.engine_hint = ttk.Label(engine_row, text="", foreground=ui.MUTED)
-        self.engine_hint.pack(side="left", padx=8)
+        self._model_options_list = self._build_model_options()
 
-        # вариант GigaAM (v4 / v3 rnnt / v3 ctc) — активен только для GigaAM
-        variant_row = ttk.Frame(opts)
-        variant_row.pack(fill="x", padx=8, pady=(2, 0))
-        ttk.Label(variant_row, text="Модель GigaAM:").pack(side="left")
-        self._giga_variant_by_label = {
-            paths.gigaam_variant_label(v): v for v in paths.GIGAAM_ORDER if v in gigaam_installed
-        }
-        self.giga_var = tk.StringVar()
-        self.giga_cb = ttk.Combobox(variant_row, textvariable=self.giga_var, state="readonly",
-                                    width=30, values=list(self._giga_variant_by_label))
-        self.giga_cb.pack(side="left", padx=4)
-        self.giga_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_variant_hint())
-        current_variant = paths.resolve_gigaam_variant(self.cfg.get("gigaam_model"))
-        if current_variant:
-            self.giga_var.set(paths.gigaam_variant_label(current_variant))
-        self.giga_hint = ttk.Label(variant_row, foreground=ui.MUTED, text="", wraplength=400)
-        self.giga_hint.pack(side="left", padx=8)
+        section("Модель")
 
-        grid = ttk.Frame(opts)
-        grid.pack(fill="x", padx=8, pady=(2, 2))
-        grid.columnconfigure(1, weight=1)
-
-        models = list(paths.available_whisper_models().keys()) or ["large-v3-turbo"]
-        ttk.Label(grid, text="Модель Whisper:").grid(row=0, column=0, sticky="w")
-        self.model_var = tk.StringVar(value=self.cfg.get("model", models[0]))
-        self.model_cb = ttk.Combobox(grid, textvariable=self.model_var, values=models,
-                                     state="readonly", width=24)
-        self.model_cb.grid(row=0, column=1, sticky="w", padx=(4, 0))
-        # язык больше не выбираем: всегда автоопределение (для GigaAM это не важно)
-        self.lang_var = tk.StringVar(value="auto")
-
-        ttk.Label(grid, text="Папка результатов:").grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.out_var = tk.StringVar(value=str(paths.resolve_output_dir(self.cfg.get("output_dir"))))
-        self.out_entry = ttk.Entry(grid, textvariable=self.out_var)
-        self.out_entry.grid(row=1, column=1, sticky="ew", padx=(4, 4), pady=(4, 0))
-        self._attach_entry_menu(self.out_entry)
-        self.pick_out_btn = ui.RoundButton(grid, "…", self._pick_out, padx=12, height=30)
-        self.pick_out_btn.grid(row=1, column=2, sticky="w", pady=(4, 0))
-
-        # модели — в той же секции, что и движок
         model_row = ttk.Frame(opts)
         model_row.pack(fill="x", padx=8, pady=(0, 2))
-        self.models_btn = ui.RoundButton(model_row, "Модели…", self._open_models_window)
+        ttk.Label(model_row, text="Модель:").pack(side="left")
+        self.model_var = tk.StringVar()
+        self.model_cb = ttk.Combobox(model_row, textvariable=self.model_var, state="readonly",
+                                     width=54,
+                                     values=[o[0] for o in self._model_options_list])
+        self.model_cb.pack(side="left", padx=6)
+        self.model_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_model())
+        self._select_default_model()
+
+        self.model_hint = ttk.Label(opts, text="", foreground=ui.MUTED, wraplength=800,
+                                    justify="left")
+        self.model_hint.pack(anchor="w", padx=8, pady=(0, 2))
+
+        model_btn_row = ttk.Frame(opts)
+        model_btn_row.pack(fill="x", padx=8, pady=(0, 2))
+        self.models_btn = ui.RoundButton(model_btn_row, "Модели…", self._open_models_window)
         self.models_btn.pack(side="left")
         self.upd_var = tk.BooleanVar(value=bool(self.cfg.get("check_model_updates", True)))
-        ttk.Checkbutton(model_row, text="проверять обновления моделей при запуске",
+        ttk.Checkbutton(model_btn_row, text="проверять обновления моделей при запуске",
                         variable=self.upd_var).pack(side="left", padx=10)
 
-        section("Форматы и таймкоды")
+        section("Результаты")
+
+        grid = ttk.Frame(opts)
+        grid.pack(fill="x", padx=8, pady=(0, 2))
+        grid.columnconfigure(1, weight=1)
+        ttk.Label(grid, text="Папка результатов:").grid(row=0, column=0, sticky="w")
+        self.out_var = tk.StringVar(value=str(paths.resolve_output_dir(self.cfg.get("output_dir"))))
+        self.out_entry = ttk.Entry(grid, textvariable=self.out_var)
+        self.out_entry.grid(row=0, column=1, sticky="ew", padx=(6, 6))
+        self._attach_entry_menu(self.out_entry)
+        self.pick_out_btn = ui.RoundButton(grid, "…", self._pick_out, padx=12, height=30)
+        self.pick_out_btn.grid(row=0, column=2, sticky="w")
 
         fmt_row = ttk.Frame(opts)
-        fmt_row.pack(fill="x", padx=8, pady=(0, 2))
+        fmt_row.pack(fill="x", padx=8, pady=(2, 2))
         ttk.Label(fmt_row, text="Форматы:").pack(side="left")
         self.fmt_vars: dict[str, tk.BooleanVar] = {}
         for fmt in FORMATS_ALL:
             var = tk.BooleanVar(value=fmt in self.cfg.get("formats", ["txt", "srt", "docx"]))
             self.fmt_vars[fmt] = var
             ttk.Checkbutton(fmt_row, text=fmt.upper(), variable=var).pack(side="left", padx=4)
-
-        ts_row = ttk.Frame(opts)
-        ts_row.pack(fill="x", padx=8, pady=(0, 2))
-        self.ts_var = tk.BooleanVar(value=bool(self.cfg.get("timestamps", True)))
-        ttk.Checkbutton(ts_row, text="Таймкоды в тексте (TXT и DOCX)",
-                        variable=self.ts_var).pack(side="left")
-
-        section("Облако (DeepSeek)")
-
-        cloud_key_row = ttk.Frame(opts)
-        cloud_key_row.pack(fill="x", padx=8, pady=(0, 2))
-        ttk.Label(cloud_key_row, text="Ключ DeepSeek:").pack(side="left")
-        # ключ хранится зашифрованным (DPAPI); в поле — звёздочки, чтобы было видно,
-        # что ключ задан. Сам ключ в config.json не пишется.
-        saved_key = secure_key.load()
-        self.cloud_key_var = tk.StringVar(value=saved_key)
-        self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
-                                         show="•", width=28)
-        self.cloud_key_entry.pack(side="left", padx=6)
-        self.paste_key_btn = ui.RoundButton(
-            cloud_key_row, "Вставить", lambda: self._paste_entry(self.cloud_key_entry),
-            height=30, padx=12)
-        self.paste_key_btn.pack(side="left")
-        self.cloud_key_state = tk.StringVar(
-            value="ключ сохранён" if saved_key else "ключ не задан")
-        ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
-                  foreground=ui.MUTED).pack(side="left", padx=6)
-        # URL API больше не показываем на форме (берётся из config.json)
-        self.cloud_url_var = tk.StringVar(
-            value=self.cfg.get("cloud_base_url", "https://api.deepseek.com"))
-        self._attach_entry_menu(self.cloud_key_entry)
-        self.cloud_key_entry.bind("<FocusOut>", lambda _e: self._commit_cloud_key())
-        self.cloud_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
-
-        section("Спикеры и резюме")
 
         diar_row = ttk.Frame(opts)
         diar_row.pack(fill="x", padx=8, pady=(0, 2))
@@ -800,6 +769,12 @@ class App(tk.Tk):
         self.maxspk_var = None
         self.names_var = None
 
+        ts_row = ttk.Frame(opts)
+        ts_row.pack(fill="x", padx=8, pady=(0, 2))
+        self.ts_var = tk.BooleanVar(value=bool(self.cfg.get("timestamps", True)))
+        ttk.Checkbutton(ts_row, text="Таймкоды в тексте (TXT и DOCX)",
+                        variable=self.ts_var).pack(side="left")
+
         summary_row = ttk.Frame(opts)
         summary_row.pack(fill="x", padx=8, pady=(0, 4))
         self.summary_var = tk.BooleanVar(value=bool(self.cfg.get("summary", False)))
@@ -807,6 +782,32 @@ class App(tk.Tk):
                         variable=self.summary_var).pack(side="left")
         ttk.Label(summary_row, text="  локально; несколько минут для длинной встречи",
                   foreground=ui.MUTED).pack(side="left")
+
+        # ключ DeepSeek — отдельно, в самом низу настроек (вне блока результатов)
+        tk.Frame(opts, bg=ui.BORDER, height=1).pack(fill="x", padx=8, pady=(6, 4))
+        cloud_key_row = ttk.Frame(opts)
+        cloud_key_row.pack(fill="x", padx=8, pady=(0, 6))
+        ttk.Label(cloud_key_row, text="Ключ DeepSeek:").pack(side="left")
+        # ключ хранится зашифрованным (DPAPI); в поле — звёздочки, чтобы было видно,
+        # что ключ задан. Сам ключ в config.json не пишется.
+        saved_key = secure_key.load()
+        self.cloud_key_var = tk.StringVar(value=saved_key)
+        self.cloud_key_entry = ttk.Entry(cloud_key_row, textvariable=self.cloud_key_var,
+                                         show="•", width=30)
+        self.cloud_key_entry.pack(side="left", padx=6)
+        self.paste_key_btn = ui.RoundButton(
+            cloud_key_row, "Вставить", lambda: self._paste_entry(self.cloud_key_entry),
+            height=30, padx=12)
+        self.paste_key_btn.pack(side="left")
+        self.cloud_key_state = tk.StringVar(
+            value="ключ сохранён" if saved_key else "ключ не задан")
+        ttk.Label(cloud_key_row, textvariable=self.cloud_key_state,
+                  foreground=ui.MUTED).pack(side="left", padx=6)
+        self.cloud_url_var = tk.StringVar(
+            value=self.cfg.get("cloud_base_url", "https://api.deepseek.com"))
+        self._attach_entry_menu(self.cloud_key_entry)
+        self.cloud_key_entry.bind("<FocusOut>", lambda _e: self._commit_cloud_key())
+        self.cloud_key_entry.bind("<Return>", lambda _e: self._commit_cloud_key())
 
         # --- progress / actions: белая карточка внизу
         bottom_card = ui.Card(bottom, padding=10)
@@ -1238,14 +1239,19 @@ class App(tk.Tk):
     # ------------------------------------------------------------- behaviour
     def _collect_cfg(self) -> dict:
         cfg = dict(self.cfg)
-        chosen = self.engine_var.get()
+        kind, ident = self._selected_model()
+        if kind == "cloud":
+            engine, gigaam_model, model = "cloud", cfg.get("gigaam_model", ""), cfg.get("model", "large-v3")
+        elif kind == "nemo":
+            engine, gigaam_model, model = "nemo", "nemo-ru-ctc", cfg.get("model", "large-v3")
+        elif kind == "gigaam":
+            engine, gigaam_model, model = "gigaam", ident, cfg.get("model", "large-v3")
+        else:
+            engine, gigaam_model, model = "whisper", cfg.get("gigaam_model", ""), ident
         cfg.update({
-            "engine": ("gigaam" if chosen.startswith("gigaam")
-                       else "nemo" if chosen.startswith("nemo")
-                       else "cloud" if chosen.startswith("облако") else "whisper"),
-            "gigaam_model": (self._giga_variant_by_label.get(self.giga_var.get())
-                             or paths.default_gigaam_variant() or ""),
-            "model": self.model_var.get(),
+            "engine": engine,
+            "gigaam_model": gigaam_model,
+            "model": model,
             "language": "auto",
             "formats": [f for f, v in self.fmt_vars.items() if v.get()] or ["txt"],
             "timestamps": bool(self.ts_var.get()),
